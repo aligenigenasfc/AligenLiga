@@ -2,7 +2,7 @@
 //  Aligenígenas F.C — Service Worker (PWA offline support)
 // ═══════════════════════════════════════════════════════
 
-const CACHE_NAME = 'alienigenasfc-v2';
+const CACHE_NAME = 'alienigenasfc-v3';
 
 // App shell files to cache for offline use
 const APP_SHELL = [
@@ -12,6 +12,9 @@ const APP_SHELL = [
     './app.js',
     './firebase-config.js',
     './manifest.json',
+    './times-adm/times-adm.css',
+    './times-adm/times-adm.service.js',
+    './times-adm/index.js',
 ];
 
 // Install: cache the app shell
