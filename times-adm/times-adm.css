@@ -1,0 +1,205 @@
+/* ═══════════════════════════════════════════════════
+   TIMES ADM — Styles
+   ═══════════════════════════════════════════════════ */
+
+/* ── Team Builder (pairs) ── */
+.teambuilder-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.teambuilder-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-card);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+}
+.teambuilder-rank {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    width: 20px;
+    text-align: center;
+    flex-shrink: 0;
+}
+.teambuilder-names {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 160px;
+    flex-shrink: 0;
+}
+.teambuilder-name {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 68px;
+}
+.teambuilder-sep {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+.teambuilder-bar-wrap {
+    flex: 1;
+    height: 6px;
+    background: var(--bg-input);
+    border-radius: 99px;
+    overflow: hidden;
+}
+.teambuilder-bar {
+    height: 100%;
+    width: 0;
+    border-radius: 99px;
+    background: var(--info);
+    opacity: 0.7;
+    animation: growBar 0.6s ease forwards;
+}
+.teambuilder-count {
+    font-size: 0.85rem;
+    font-weight: 800;
+    color: var(--info);
+    width: 20px;
+    text-align: right;
+    flex-shrink: 0;
+}
+
+/* ── Team Affinity (groups + modal) ── */
+.affinity-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.affinity-group {
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+}
+.affinity-group-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    background: var(--bg-input);
+}
+.affinity-group-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.affinity-group-name {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    flex: 1;
+}
+.affinity-group-qty {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+.affinity-player-list { padding: 6px 0; }
+.affinity-player-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid rgba(255,255,255,0.03);
+}
+.affinity-player-row:last-child { border-bottom: none; }
+.affinity-player-name {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    width: 110px;
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.affinity-bar-wrap {
+    flex: 1;
+    height: 6px;
+    background: var(--bg-secondary);
+    border-radius: 99px;
+    overflow: hidden;
+}
+.affinity-bar {
+    height: 100%;
+    width: 0;
+    border-radius: 99px;
+    opacity: 0.75;
+    animation: growBar 0.6s ease forwards;
+}
+.affinity-player-link {
+    cursor: pointer;
+    transition: background 0.15s;
+}
+.affinity-player-link:hover { background: rgba(255,255,255,0.04); }
+.affinity-player-link:hover .affinity-player-name { color: var(--accent); }
+.affinity-player-stat {
+    font-size: 0.8rem;
+    font-weight: 700;
+    width: 46px;
+    text-align: right;
+    flex-shrink: 0;
+}
+.affinity-modal-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.affinity-modal-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+}
+.affinity-modal-row:last-child { border-bottom: none; }
+.affinity-modal-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.affinity-modal-team {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    width: 80px;
+    flex-shrink: 0;
+}
+.affinity-modal-bar-wrap {
+    flex: 1;
+    height: 6px;
+    background: var(--bg-input);
+    border-radius: 99px;
+    overflow: hidden;
+}
+.affinity-modal-bar {
+    height: 100%;
+    width: 0;
+    border-radius: 99px;
+    opacity: 0.8;
+    animation: growBar 0.5s ease forwards;
+}
+.affinity-modal-count {
+    font-size: 0.88rem;
+    font-weight: 800;
+    width: 22px;
+    text-align: right;
+    flex-shrink: 0;
+}
+.affinity-modal-pct {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    width: 32px;
+    text-align: right;
+    flex-shrink: 0;
+}
