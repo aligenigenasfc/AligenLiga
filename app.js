@@ -2863,11 +2863,134 @@ function getAllTimeGamesPlayed() {
 // ═══════════════════════════════════════════════════
 // RENDER STATS — WITH SUB-TABS
 // ═══════════════════════════════════════════════════
-let statsSubTab = 'tournament'; // 'tournament' | 'alltime'
+let statsSubTab = 'tournament'; // 'tournament' | 'alltime' | 'teambuilder'
 
 function switchStatsTab(tab) {
     statsSubTab = tab;
     renderStats();
+}
+
+/**
+ * Returns players who NEVER appeared as a field player across all history.
+ * A player is a "pure goalkeeper" if in every tournament they participated,
+ * they were listed as goalkeeper in at least one match and never in a tournament
+ * without being a goalkeeper.
+ */
+function getPureGoalkeeperIds() {
+    const finished = getFinishedHistory();
+    const all = [...finished];
+    const cur = state.currentTournament;
+    if (cur) all.push(cur);
+
+    const fieldPlayer = new Set(); // played at least once as field player
+
+    all.forEach(t => {
+        const gkIds = new Set();
+        (t.matches || []).filter(m => m.status === 'finished').forEach(m => {
+            if (m.homeGoalkeeper) gkIds.add(m.homeGoalkeeper);
+            if (m.awayGoalkeeper) gkIds.add(m.awayGoalkeeper);
+        });
+        (t.teams || []).forEach(team => {
+            (team.players || []).forEach(pid => {
+                if (!gkIds.has(pid)) fieldPlayer.add(pid);
+            });
+        });
+    });
+
+    // collect all player IDs ever seen
+    const allPlayerIds = new Set();
+    all.forEach(t => {
+        (t.teams || []).forEach(team => {
+            (team.players || []).forEach(pid => allPlayerIds.add(pid));
+        });
+    });
+
+    return new Set([...allPlayerIds].filter(pid => !fieldPlayer.has(pid)));
+}
+
+/**
+ * Returns pairs of players who appeared on the same team the most,
+ * sorted by co-appearances descending.
+ */
+function getTeamCompositionStats() {
+    const finished = getFinishedHistory();
+    if (finished.length === 0) return [];
+
+    const pureGks = getPureGoalkeeperIds();
+    const pairs = {}; // "id1|id2" → { nameA, nameB, count }
+
+    finished.forEach(t => {
+        (t.teams || []).forEach(team => {
+            const eligible = (team.players || []).filter(pid => !pureGks.has(pid));
+            for (let i = 0; i < eligible.length; i++) {
+                for (let j = i + 1; j < eligible.length; j++) {
+                    const [a, b] = [eligible[i], eligible[j]].sort();
+                    const key = `${a}|${b}`;
+                    if (!pairs[key]) {
+                        pairs[key] = {
+                            idA: a, idB: b,
+                            nameA: resolvePlayerName(a, t),
+                            nameB: resolvePlayerName(b, t),
+                            count: 0,
+                        };
+                    }
+                    pairs[key].count++;
+                    // keep names fresh
+                    pairs[key].nameA = resolvePlayerName(a, t);
+                    pairs[key].nameB = resolvePlayerName(b, t);
+                }
+            }
+        });
+    });
+
+    const minCount = Math.ceil(finished.length * 0.25);
+    return Object.values(pairs)
+        .filter(p => p.count >= minCount)
+        .sort((a, b) => b.count - a.count);
+}
+
+function renderTeamBuilderStats() {
+    const pairs = getTeamCompositionStats();
+
+    if (pairs.length === 0) {
+        return `
+            <div class="empty-state">
+                <div class="empty-state-icon">🧩</div>
+                <div class="empty-state-text">Nenhum histórico suficiente para análise.</div>
+            </div>`;
+    }
+
+    const maxCount = pairs[0].count;
+
+    return `
+        <div class="stats-section">
+            <h3>🤝 Duplas que mais jogaram juntas</h3>
+            <p style="font-size:0.78rem;color:var(--text-muted);margin-bottom:12px;">
+                Número de torneios em que cada dupla esteve no mesmo time. Use para equilibrar a divisão.
+            </p>
+            <div class="teambuilder-list">
+                ${pairs.map((p, i) => {
+                    const pct = Math.round((p.count / maxCount) * 100);
+                    return `
+                    <div class="teambuilder-row">
+                        <span class="teambuilder-rank">${i + 1}</span>
+                        <div class="teambuilder-names">
+                            <span class="teambuilder-name">${esc(p.nameA)}</span>
+                            <span class="teambuilder-sep">×</span>
+                            <span class="teambuilder-name">${esc(p.nameB)}</span>
+                        </div>
+                        <div class="teambuilder-bar-wrap">
+                            <div class="teambuilder-bar" style="--bar-pct:${pct}%"></div>
+                        </div>
+                        <span class="teambuilder-count">${p.count}</span>
+                    </div>`;
+                }).join('')}
+            </div>
+            <p style="font-size:0.7rem;color:var(--text-muted);margin-top:10px;">
+                Número = torneios juntos no mesmo time
+            </p>
+        </div>
+    `;
 }
 
 function renderStats() {
@@ -2876,7 +2999,7 @@ function renderStats() {
     const hasCurrentData = t && t.matches.filter(m => m.status === 'finished').length > 0;
     const hasHistoryData = getFinishedHistory().length > 0 || hasCurrentData;
 
-    if (!hasCurrentData) statsSubTab = 'alltime';
+    if (!hasCurrentData && statsSubTab === 'tournament') statsSubTab = 'alltime';
 
     let html = `
         <div class="stats-tabs">
@@ -2886,13 +3009,19 @@ function renderStats() {
             <button class="stats-tab ${statsSubTab === 'alltime' ? 'active' : ''}" onclick="switchStatsTab('alltime')">
                 📈 Geral
             </button>
+            ${isAdmin() ? `
+            <button class="stats-tab ${statsSubTab === 'teambuilder' ? 'active' : ''}" onclick="switchStatsTab('teambuilder')">
+                🧩 Times
+            </button>` : ''}
         </div>
     `;
 
     if (statsSubTab === 'tournament') {
         html += renderTournamentStats(hasCurrentData);
-    } else {
+    } else if (statsSubTab === 'alltime') {
         html += renderAllTimeStats(hasHistoryData);
+    } else if (statsSubTab === 'teambuilder' && isAdmin()) {
+        html += renderTeamBuilderStats();
     }
 
     container.innerHTML = html;
