@@ -2876,6 +2876,8 @@ function renderStats() {
     const hasCurrentData = t && t.matches.filter(m => m.status === 'finished').length > 0;
     const hasHistoryData = getFinishedHistory().length > 0 || hasCurrentData;
 
+    if (!hasCurrentData) statsSubTab = 'alltime';
+
     let html = `
         <div class="stats-tabs">
             <button class="stats-tab ${statsSubTab === 'tournament' ? 'active' : ''}" onclick="switchStatsTab('tournament')">
