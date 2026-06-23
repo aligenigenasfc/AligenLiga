@@ -2609,6 +2609,97 @@ function getFinishedHistory() {
     return state.history.filter(h => h.status === 'finished' && h.champion);
 }
 
+/**
+ * Returns players currently on a win streak (won 2+ consecutive tournaments).
+ * A player's streak is preserved if they didn't participate in a tournament.
+ * The streak resets only if they participated but didn't win.
+ */
+function computeStreakData() {
+    const finished = getFinishedHistory()
+        .slice()
+        .sort((a, b) => getHistoryEntryTimestamp(a) - getHistoryEntryTimestamp(b));
+
+    if (finished.length === 0) return { current: [], allTime: [] };
+
+    const players = {};
+
+    finished.forEach(t => {
+        const winnerIds = new Set(t.champion.playerIds || []);
+        const participantIds = new Set();
+        (t.teams || []).forEach(team => {
+            (team.players || []).forEach(pid => participantIds.add(pid));
+        });
+
+        const gkIds = new Set();
+        (t.matches || []).filter(m => m.status === 'finished').forEach(m => {
+            if (m.homeGoalkeeper) gkIds.add(m.homeGoalkeeper);
+            if (m.awayGoalkeeper) gkIds.add(m.awayGoalkeeper);
+        });
+
+        const date = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
+        const teamName = t.champion?.teamName || '';
+
+        participantIds.forEach(pid => {
+            if (gkIds.has(pid)) return;
+            const name = resolvePlayerName(pid, t);
+            if (!players[pid]) players[pid] = { playerId: pid, name, currentStreak: 0, currentStreakTournaments: [], bestStreak: 0, bestStreakTournaments: [], tournamentsPlayed: 0 };
+            players[pid].tournamentsPlayed++;
+            players[pid].name = name;
+            if (winnerIds.has(pid)) {
+                players[pid].currentStreak++;
+                players[pid].currentStreakTournaments.push({ date, teamName });
+                if (players[pid].currentStreak > players[pid].bestStreak) {
+                    players[pid].bestStreak = players[pid].currentStreak;
+                    players[pid].bestStreakTournaments = [...players[pid].currentStreakTournaments];
+                }
+            } else {
+                players[pid].currentStreak = 0;
+                players[pid].currentStreakTournaments = [];
+            }
+        });
+    });
+
+    const all = Object.values(players);
+
+    return {
+        current: all
+            .filter(p => p.currentStreak >= 2)
+            .sort((a, b) => b.currentStreak - a.currentStreak),
+        allTime: all
+            .filter(p => p.tournamentsPlayed > 5 && p.bestStreak >= 2)
+            .sort((a, b) => b.bestStreak - a.bestStreak || b.tournamentsPlayed - a.tournamentsPlayed),
+    };
+}
+
+function getWinStreakPlayers() { return computeStreakData().current; }
+
+function showStreakDetail(playerId) {
+    const { allTime } = computeStreakData();
+    const player = allTime.find(p => p.playerId === playerId);
+    if (!player) return;
+
+    const rows = player.bestStreakTournaments.map((t, i) => `
+        <div class="streak-detail-row">
+            <span class="streak-detail-num">${i + 1}</span>
+            <span class="streak-detail-info">
+                <span class="streak-detail-team">🏆 ${esc(t.teamName)}</span>
+                <span class="streak-detail-date">${esc(t.date)}</span>
+            </span>
+            <span class="streak-detail-fire">🔥</span>
+        </div>
+    `).join('');
+
+    showModal(`
+        <div class="modal-title">🏅 Sequência de ${esc(player.name)}</div>
+        <div style="text-align:center;margin-bottom:16px;">
+            <div style="font-size:2rem;font-weight:900;color:#ff8c00;">${player.bestStreak}</div>
+            <div style="font-size:0.8rem;color:var(--text-muted);">torneios consecutivos vencidos</div>
+        </div>
+        <div class="streak-detail-list">${rows}</div>
+        <button class="btn btn-secondary" style="width:100%;margin-top:16px;" onclick="hideModal()">Fechar</button>
+    `);
+}
+
 function getAllTimeChampions() {
     const finished = getFinishedHistory();
     const champions = {}; // playerId → { name, titles, tournaments[] }
@@ -2969,7 +3060,73 @@ function renderAllTimeStats(hasData) {
         `;
     }
 
-    // 2. Most Games Played
+    // 2. Win streak
+    const { current: streakPlayers, allTime: allTimeStreaks } = computeStreakData();
+    // DEV MOCK — remover antes de produção
+    // streakPlayers.push({ playerId: 'mock1', name: 'Jhony', currentStreak: 4 });
+    // streakPlayers.push({ playerId: 'mock2', name: 'Rafael', currentStreak: 3 });
+    // streakPlayers.push({ playerId: 'mock3', name: 'Marco', currentStreak: 2 });
+    if (streakPlayers.length > 0) {
+        html += `
+            <div class="stats-section">
+                <h3>🔥 Sequência de Vitórias</h3>
+                <div class="streak-card">
+                    <div class="streak-card-header">
+                        <span class="streak-card-icon">🔥</span>
+                        <div>
+                            <div class="streak-card-title">Imbatível</div>
+                            <div class="streak-card-subtitle">Jogadores em sequência de vitórias consecutivas</div>
+                        </div>
+                    </div>
+                    <div class="streak-card-players">
+                        ${streakPlayers.map(p => `
+                            <div class="streak-player-row">
+                                <span class="streak-player-name">${esc(p.name)}</span>
+                                <span class="streak-player-badge">
+                                    <span class="streak-player-flames">${'🔥'.repeat(Math.min(p.currentStreak, 3))}${p.currentStreak > 3 ? '<span class="streak-plus">+</span>' : ''}</span>
+                                    <span class="streak-player-count">${p.currentStreak} torneio${p.currentStreak > 1 ? 's' : ''}</span>
+                                </span>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    if (allTimeStreaks.length > 0) {
+        html += `
+            <div class="stats-section">
+                <h3>🏅 Maiores Sequências de Vitórias</h3>
+                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                <table class="stats-table">
+                    <thead>
+                        <tr><th>#</th><th>Jogador</th><th>Melhor</th></tr>
+                    </thead>
+                    <tbody>
+                        ${allTimeStreaks.map((p, i) => `
+                            <tr>
+                                <td>${i + 1}</td>
+                                <td>${esc(p.name)}</td>
+                                <td>
+                                    <span class="streak-best-btn" onclick="showStreakDetail('${p.playerId}')">
+                                        ${'🔥'.repeat(Math.min(p.bestStreak, 3))}${p.bestStreak > 3 ? '<span class="streak-plus">+</span>' : ''}
+                                        <span style="margin-left:4px;font-weight:800;">${p.bestStreak}</span>
+                                    </span>
+                                </td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+                </div>
+                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                    Clique na sequência para ver os torneios
+                </p>
+            </div>
+        `;
+    }
+
+    // 3. Most Games Played
     const gamesPlayed = getAllTimeGamesPlayed();
     if (gamesPlayed.length > 0) {
         const totalTournaments = finished.length;
@@ -3117,6 +3274,59 @@ function renderAllTimeStats(hasData) {
                         </div>
                     `;
                 }).join('')}
+            </div>
+        `;
+    }
+
+    // 7. Team wins
+    if (finished.length > 0) {
+        const teamWins = {};
+        finished.forEach(t => {
+            // count participations for every team in the tournament
+            (t.teams || []).forEach(tm => {
+                const key = tm.name.trim().toLowerCase();
+                if (!teamWins[key]) teamWins[key] = { name: tm.name, color: tm.color || '#888', wins: 0, played: 0 };
+                teamWins[key].played++;
+                teamWins[key].color = tm.color || teamWins[key].color;
+            });
+            // count win for champion team
+            if (t.champion) {
+                const key = t.champion.teamName.trim().toLowerCase();
+                if (teamWins[key]) teamWins[key].wins++;
+            }
+        });
+
+        const sorted = Object.values(teamWins)
+            .filter(t => t.played > 0)
+            .sort((a, b) => b.wins - a.wins || b.played - a.played);
+        const maxWins = sorted[0]?.wins || 1;
+
+        html += `
+            <div class="stats-section">
+                <h3>🥇 Vitórias por Time</h3>
+                <div class="team-wins-card">
+                    ${sorted.map(t => {
+                        const pct = Math.round((t.wins / maxWins) * 100);
+                        const rate = t.played > 0 ? ((t.wins / t.played) * 100).toFixed(0) : 0;
+                        return `
+                        <div class="team-wins-row">
+                            <div class="team-wins-info">
+                                <span class="team-wins-dot" style="background:${t.color}"></span>
+                                <span class="team-wins-name">${esc(t.name)}</span>
+                            </div>
+                            <div class="team-wins-bar-wrap">
+                                <div class="team-wins-bar" style="--bar-pct:${pct}%;background:${t.color};"></div>
+                            </div>
+                            <div class="team-wins-stats">
+                                <span class="team-wins-count" style="color:${t.color}">${t.wins}</span>
+                                <span class="team-wins-rate">${rate}%</span>
+                            </div>
+                        </div>`;
+                    }).join('')}
+                    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:8px;">
+                        Vitórias | % aproveitamento (vitórias ÷ participações)
+                    </p>
+                </div>
             </div>
         `;
     }

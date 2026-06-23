@@ -1072,6 +1072,204 @@ input::placeholder { color: var(--text-muted); }
     box-shadow: 0 2px 8px rgba(0,0,0,0.2);
 }
 
+/* ═══ WIN STREAK CARD ═══ */
+.streak-card {
+    background: linear-gradient(135deg, #2a1800, #3a2200);
+    border: 1px solid #cc6a00;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+}
+.streak-card-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-bottom: 1px solid rgba(204, 106, 0, 0.3);
+}
+.streak-card-icon {
+    font-size: 1.8rem;
+    line-height: 1;
+}
+.streak-card-title {
+    font-size: 0.95rem;
+    font-weight: 800;
+    color: #ff8c00;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+.streak-card-subtitle {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+.streak-card-players {
+    padding: 8px 0;
+}
+.streak-player-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+}
+.streak-player-row:last-child { border-bottom: none; }
+.streak-player-name {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.streak-player-badge {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.streak-player-flames {
+    font-size: 0.85rem;
+    letter-spacing: -2px;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+}
+.streak-plus {
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: #ff8c00;
+    margin-left: 1px;
+    letter-spacing: 0;
+}
+/* ═══ TEAM WINS CARD ═══ */
+.team-wins-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    padding: 14px;
+}
+.team-wins-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.team-wins-info {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 90px;
+    flex-shrink: 0;
+}
+.team-wins-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.team-wins-name {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.team-wins-bar-wrap {
+    flex: 1;
+    height: 10px;
+    background: var(--bg-input);
+    border-radius: 99px;
+    overflow: hidden;
+}
+.team-wins-bar {
+    height: 100%;
+    border-radius: 99px;
+    width: 0;
+    opacity: 0.85;
+    animation: growBar 0.7s ease forwards;
+}
+@keyframes growBar {
+    from { width: 0; }
+    to   { width: var(--bar-pct, 0%); }
+}
+.team-wins-stats {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    flex-shrink: 0;
+    width: 38px;
+}
+.team-wins-count {
+    font-size: 0.9rem;
+    font-weight: 800;
+    line-height: 1.1;
+}
+.team-wins-rate {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.streak-best-btn {
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(204,106,0,0.4);
+    background: rgba(204,106,0,0.08);
+    transition: background 0.15s;
+}
+.streak-best-btn:hover {
+    background: rgba(204,106,0,0.22);
+    border-color: #ff8c00;
+}
+.streak-detail-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.streak-detail-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--bg-input);
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.streak-detail-num {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    width: 18px;
+    text-align: center;
+}
+.streak-detail-info {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.streak-detail-team {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.streak-detail-date {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+.streak-detail-fire {
+    font-size: 1rem;
+}
+.streak-player-count {
+    background: #cc6a00;
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 700;
+    border-radius: 20px;
+    padding: 2px 8px;
+    white-space: nowrap;
+}
+
 /* ═══ TOAST ═══ */
 .toast {
     position: fixed;
