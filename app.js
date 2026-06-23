@@ -2490,6 +2490,110 @@ function getGoalkeeperStatsForTournament(t) {
 function getTopScorers() { return getTopScorersForTournament(state.currentTournament); }
 function getGoalkeeperStats() { return getGoalkeeperStatsForTournament(state.currentTournament); }
 
+function getDefenderStatsForTournament(t) {
+    if (!t) return [];
+    const finishedMatches = t.matches.filter(m => m.status === 'finished');
+    if (finishedMatches.length === 0) return [];
+
+    const teamStats = {};
+    finishedMatches.forEach(match => {
+        [{ teamId: match.homeTeamId, ga: match.awayScore },
+         { teamId: match.awayTeamId, ga: match.homeScore }].forEach(({ teamId, ga }) => {
+            if (!teamStats[teamId]) teamStats[teamId] = { matches: 0, goalsAgainst: 0 };
+            teamStats[teamId].matches++;
+            teamStats[teamId].goalsAgainst += ga;
+        });
+    });
+
+    const gkIds = new Set();
+    finishedMatches.forEach(match => {
+        if (match.homeGoalkeeper) gkIds.add(match.homeGoalkeeper);
+        if (match.awayGoalkeeper) gkIds.add(match.awayGoalkeeper);
+    });
+
+    const defStats = [];
+    t.teams.forEach(team => {
+        const ts = teamStats[team.id];
+        if (!ts) return;
+        (team.players || []).forEach(playerId => {
+            if (gkIds.has(playerId)) return;
+            defStats.push({
+                playerId,
+                name: getPlayerName(playerId),
+                matches: ts.matches,
+                goalsAgainst: ts.goalsAgainst,
+            });
+        });
+    });
+
+    return defStats.sort((a, b) => {
+        const avgA = a.matches ? a.goalsAgainst / a.matches : 999;
+        const avgB = b.matches ? b.goalsAgainst / b.matches : 999;
+        if (avgA !== avgB) return avgA - avgB;
+        return a.goalsAgainst - b.goalsAgainst;
+    });
+}
+
+function getAllTimeDefenderStats() {
+    const finished = getFinishedHistory();
+    const defStats = {};
+
+    function addDefData(playerId, name, ga, matches) {
+        if (!playerId) return;
+        if (!defStats[playerId]) defStats[playerId] = { playerId, name, matches: 0, goalsAgainst: 0, tournamentsPlayed: 0 };
+        defStats[playerId].matches += matches;
+        defStats[playerId].goalsAgainst += ga;
+        defStats[playerId].tournamentsPlayed++;
+    }
+
+    finished.forEach(t => {
+        const finishedMatches = (t.matches || []).filter(m => m.status === 'finished');
+        const teamStats = {};
+        finishedMatches.forEach(match => {
+            [{ teamId: match.homeTeamId, ga: match.awayScore },
+             { teamId: match.awayTeamId, ga: match.homeScore }].forEach(({ teamId, ga }) => {
+                if (!teamStats[teamId]) teamStats[teamId] = { matches: 0, goalsAgainst: 0 };
+                teamStats[teamId].matches++;
+                teamStats[teamId].goalsAgainst += ga;
+            });
+        });
+        const gkIdsInTournament = new Set();
+        finishedMatches.forEach(match => {
+            if (match.homeGoalkeeper) gkIdsInTournament.add(match.homeGoalkeeper);
+            if (match.awayGoalkeeper) gkIdsInTournament.add(match.awayGoalkeeper);
+        });
+
+        (t.teams || []).forEach(team => {
+            const ts = teamStats[team.id];
+            if (!ts) return;
+            (team.players || []).forEach(playerId => {
+                if (gkIdsInTournament.has(playerId)) return;
+                const snap = (t.playerSnapshot || {});
+                const playerName = snap[playerId] || getPlayerName(playerId);
+                addDefData(playerId, playerName, ts.goalsAgainst, ts.matches);
+            });
+        });
+    });
+
+    const cur = state.currentTournament;
+    if (cur && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
+        getDefenderStatsForTournament(cur).forEach(d => {
+            addDefData(d.playerId, d.name, d.goalsAgainst, d.matches);
+        });
+    }
+
+    return Object.values(defStats)
+        .filter(d => d.tournamentsPlayed >= 5)
+        .sort((a, b) => {
+            const avgA = a.matches ? a.goalsAgainst / a.matches : 999;
+            const avgB = b.matches ? b.goalsAgainst / b.matches : 999;
+            if (avgA !== avgB) return avgA - avgB;
+            return a.goalsAgainst - b.goalsAgainst;
+        });
+}
+
+function getDefenderStats() { return getDefenderStatsForTournament(state.currentTournament); }
+
 // ═══════════════════════════════════════════════════
 // STATISTICS — ALL-TIME AGGREGATION
 // ═══════════════════════════════════════════════════
@@ -2712,6 +2816,7 @@ function renderTournamentStats(hasData) {
 
     const scorers = getTopScorers();
     const gkStats = getGoalkeeperStats();
+    const defStats = getDefenderStats();
     let html = '';
 
     // Top scorers
@@ -2766,6 +2871,37 @@ function renderTournamentStats(hasData) {
                 </table>
                 <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
                     J=Jogos | GS=Gols Sofridos | V=Vitórias | E=Empates | D=Derrotas | SG=Sem Gol (Clean Sheet)
+                </p>
+            `}
+        </div>
+    `;
+
+    // Defender stats
+    html += `
+        <div class="stats-section">
+            <h3>🛡️ Melhores Defensores</h3>
+            ${defStats.length === 0 ? '<p style="color:var(--text-muted);font-size:0.85rem;">Nenhum dado de defensor registrado.</p>' : `
+                <table class="stats-table">
+                    <thead>
+                        <tr><th>#</th><th>Jogador</th><th>J</th><th>GS</th><th>Média</th></tr>
+                    </thead>
+                    <tbody>
+                        ${defStats.map((d, i) => {
+                            const avg = d.matches ? d.goalsAgainst / d.matches : 0;
+                            const avgColor = avg <= 1 ? 'var(--accent)' : avg <= 2 ? 'var(--warning)' : 'var(--danger)';
+                            return `
+                            <tr>
+                                <td>${i + 1}</td>
+                                <td>${esc(d.name)}</td>
+                                <td>${d.matches}</td>
+                                <td>${d.goalsAgainst}</td>
+                                <td style="font-weight:700;color:${avgColor}">${avg.toFixed(2)}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>
+                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                    J=Jogos | GS=Gols Sofridos pelo time | Média=GS/J
                 </p>
             `}
         </div>
@@ -2918,7 +3054,41 @@ function renderAllTimeStats(hasData) {
         `;
     }
 
-    // 5. Tournament history list
+    // 5. All-time Defender stats
+    const allDefStats = getAllTimeDefenderStats();
+    if (allDefStats.length > 0) {
+        html += `
+            <div class="stats-section">
+                <h3>🛡️ Melhores Defensores — Geral</h3>
+                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                <table class="stats-table">
+                    <thead>
+                        <tr><th>#</th><th>Jogador</th><th>J</th><th>GS</th><th>Média</th></tr>
+                    </thead>
+                    <tbody>
+                        ${allDefStats.map((d, i) => {
+                            const avg = d.matches ? d.goalsAgainst / d.matches : 0;
+                            const avgColor = avg <= 1 ? 'var(--accent)' : avg <= 2 ? 'var(--warning)' : 'var(--danger)';
+                            return `
+                            <tr>
+                                <td>${i + 1}</td>
+                                <td>${esc(d.name)}</td>
+                                <td>${d.matches}</td>
+                                <td>${d.goalsAgainst}</td>
+                                <td style="font-weight:700;color:${avgColor}">${avg.toFixed(2)}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>
+                </div>
+                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                    J=Jogos | GS=Gols Sofridos pelo time | Média=GS/J
+                </p>
+            </div>
+        `;
+    }
+
+    // 6. Tournament history list
     if (finished.length > 0) {
         html += `
             <div class="stats-section">
