@@ -78,11 +78,105 @@ times-adm/index.js               <!-- depende do service acima + showModal, esc 
 | User | Somente leitura |
 
 ### Firestore — coleções
+
 | Coleção | Conteúdo |
 |---------|---------|
 | `users` | Perfis + roles dos usuários |
 | `appData` | Torneio atual + jogadores |
 | `history` | Torneios finalizados (histórico) |
+
+#### Diagrama detalhado
+
+```
+Firestore
+│
+├── appData/                          (collection)
+│   ├── state                         (document)
+│   │   ├── players: Player[]
+│   │   │   ├── id: string
+│   │   │   ├── name: string
+│   │   │   └── isGoalkeeper: boolean
+│   │   └── updatedAt: timestamp
+│   │
+│   └── tournament                    (document)
+│       ├── updatedAt: timestamp
+│       └── data: map
+│           ├── id: string
+│           ├── status: string        ("pending" | "in_progress" | "finished")
+│           ├── createdAt: string
+│           ├── scheduleGenerated: boolean
+│           ├── matchDurationMinutes: number
+│           ├── match1Selection: map
+│           │   ├── home: teamId
+│           │   └── away: teamId
+│           ├── stayTeam: teamId
+│           ├── leavingTeam: teamId
+│           ├── restingTeam: teamId
+│           ├── teams: Team[]
+│           │   ├── id: string
+│           │   ├── name: string
+│           │   ├── color: string
+│           │   ├── imgLeft: string
+│           │   ├── imgRight: string
+│           │   ├── players: playerId[]
+│           │   └── designatedGoalkeeperId: string | null
+│           └── matches: Match[]
+│               ├── round: number
+│               ├── status: string    ("pending" | "in_progress" | "finished")
+│               ├── homeTeamId: string
+│               ├── awayTeamId: string
+│               ├── homeScore: number
+│               ├── awayScore: number
+│               ├── homeGoalkeeper: playerId | null
+│               ├── awayGoalkeeper: playerId | null
+│               ├── timerDuration: number
+│               ├── timerRemaining: number
+│               ├── timerRunning: boolean
+│               ├── timerStartedAt: number | null
+│               ├── timerBaseRemaining: number | null
+│               └── goals: Goal[]
+│                   ├── playerId: string
+│                   ├── teamId: string
+│                   ├── sourceTeamId: string
+│                   └── isOwnGoal: boolean
+│
+├── history/                          (collection)
+│   └── {tournamentId}                (document — cópia do torneio encerrado)
+│       ├── id: string
+│       ├── status: "finished"
+│       ├── createdAt: string
+│       ├── finishedAt: string
+│       ├── scheduleGenerated: boolean
+│       ├── matchDurationMinutes: number
+│       ├── match1Selection: map
+│       ├── stayTeam: teamId
+│       ├── leavingTeam: teamId
+│       ├── restingTeam: teamId
+│       ├── teams: Team[]             (mesma estrutura de appData/tournament)
+│       ├── matches: Match[]          (mesma estrutura de appData/tournament)
+│       ├── champion: map
+│       │   ├── teamId: string
+│       │   ├── teamName: string
+│       │   ├── teamColor: string
+│       │   ├── playerIds: string[]
+│       │   ├── pts: number
+│       │   ├── won: number
+│       │   ├── drawn: number
+│       │   ├── lost: number
+│       │   ├── gf: number
+│       │   ├── ga: number
+│       │   └── gd: number
+│       └── playerSnapshot: map       (nome de todos os jogadores no momento)
+│           └── {playerId}: string
+│
+└── users/                            (collection)
+    └── {uid}                         (document)
+        ├── role: string              ("admin" | "user")
+        ├── email: string
+        └── createdAt: timestamp
+```
+
+> **Fluxo de encerramento**: ao finalizar um torneio, `appData/tournament` é copiado para `history/{id}` com os campos `champion` e `playerSnapshot` adicionados. Jogadores vivem apenas em `appData/state`, sem coleção própria.
 
 ---
 
@@ -101,7 +195,7 @@ times-adm/index.js               <!-- depende do service acima + showModal, esc 
 
 ### Torneio
 - Múltiplas rodadas (padrão: 9 rodadas)
-- Duração de partida configurável (3–60 min)
+- Duração de partida configurável (3–60 min) — **default: 12 minutos**
 - Marcação de gols: gol normal, gol contra, jogador substituto
 - Timer de partida com apito sonoro (oscillator Web Audio)
 - Tabela de classificação com confronto direto
@@ -109,19 +203,22 @@ times-adm/index.js               <!-- depende do service acima + showModal, esc 
 - Deduplicação de histórico ao encerrar torneio
 - Sincronização multi-aba via Firestore listeners
 - Fallback offline com localStorage
+- **Goleiros obrigatórios** para encerrar qualquer partida — modal bloqueante ao tentar finalizar sem goleiros definidos
+- **Alerta de inversão de goleiros**: exibido no modal de goleiros a partir da rodada 5 quando há exatamente 2 goleiros cadastrados
 
 ### Estatísticas — Torneio Atual e Geral
 - Mais títulos, mais jogos, artilheiros
 - **🛡️ Melhores Defensores**: jogadores com menor média de gols sofridos por partida
   - Goleiros excluídos pela atribuição por partida (não pelo perfil)
   - Filtro na visão Geral: ≥ 5 torneios
-- **🔥 Sequência de Vitórias**: jogadores em sequência ativa de vitórias (≥ 2)
-  - Sequência preservada se não participar; resetada somente se participar e perder
-  - Badge "+" para sequências > 3 fogos
-  - Goleiros excluídos
-- **🏅 Maiores Sequências**: ranking all-time de melhor sequência por jogador (≥ 5 torneios)
-  - Clicar abre modal com histórico da sequência
+  - Coluna **`-GS T`**: melhor torneio do jogador em gols sofridos — clicável, abre detalhes
+- **🏅 Maiores Sequências de Vitórias**: ranking all-time consolidado com colunas `Sq. Atual` e `Melhor`
+  - `Sq. Atual`: sequência ativa no momento
+  - `Melhor`: recorde histórico, clicável — abre modal com histórico da sequência
+  - Lista separada de sequência ativa removida (consolidada nesta tabela)
 - **🥇 Vitórias por Time**: barras animadas com total de vitórias e % por time (agrupado por nome)
+- **🏅 Records de Torneio**: 3 cards acima do Histórico — maior ataque, melhor defesa e maior pontuação em um único torneio; cada card lista os jogadores do time no torneio
+- **Artilharia Geral**: coluna **`+GF T`** — melhor torneio do jogador em gols marcados; clicável, abre detalhes
 
 ### Detecção de goleiro
 - **Por partida**: `match.homeGoalkeeper` / `match.awayGoalkeeper`

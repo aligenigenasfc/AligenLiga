@@ -93,3 +93,22 @@
   - Goleiros puros (nunca jogaram como linha) excluídos
   - Cada linha é clicável e abre modal com histórico completo por time
 - Arquitetura modular: código isolado em `times-adm/` (service, UI e CSS separados)
+
+---
+
+## v0.8.0 — Regras de torneio e estatísticas avançadas (10 ago 2026)
+
+### Torneio
+- Tempo default de partida alterado de 10 para **12 minutos**
+- Goleiros passam a ser **obrigatórios** para encerrar qualquer jogo do torneio
+- Alerta visual no modal de goleiros quando há exatamente 2 goleiros cadastrados e o torneio chega à rodada 5 — sugere inversão para equilibrar a distribuição
+
+### Stats — Geral
+- **Sequência de vitórias consolidada**: lista de sequência atual removida; coluna `Sq. Atual` adicionada à tabela "Maiores Sequências de Vitórias", e emojis removidos da coluna `Melhor`
+- **🏅 Records de Torneio**: novo bloco com 3 cards exibido acima do Histórico de Torneios
+  - Time que mais fez gols em um único torneio
+  - Time que menos sofreu gols em um único torneio (exige torneio completo — 9 partidas)
+  - Time recordista de pontos em um único torneio
+  - Cada card exibe nome e cor do time, valor do record, data e lista de jogadores
+- **Artilharia Geral**: nova coluna `+GF T` — melhor torneio do jogador em gols marcados; clicável, abre detalhes do torneio
+- **Melhores Defensores — Geral**: nova coluna `-GS T` — melhor torneio do jogador em gols sofridos pelo time; clicável, abre detalhes do torneio
