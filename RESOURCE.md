@@ -98,10 +98,16 @@ Firestore
 │   │   │   └── isGoalkeeper: boolean
 │   │   └── updatedAt: timestamp
 │   │
+│   ├── seasons                       (document)
+│   │   └── list: Season[]            ({ id, year, type: "pre"|"regular", startedAt, endedAt|null })
+│   │
 │   └── tournament                    (document)
 │       ├── updatedAt: timestamp
 │       └── data: map
 │           ├── id: string
+│           ├── seasonId: string      (temporada ativa na criação; "friendly" = amistoso; ausente = legacy-2026)
+│           ├── originalSeasonId?: string (preenchido quando o admin tira o torneio da temporada)
+│           ├── twoTeams?: boolean    (torneio de 2 times: jogo único, máx. 7 jogadores/time)
 │           ├── status: string        ("pending" | "in_progress" | "finished")
 │           ├── createdAt: string
 │           ├── scheduleGenerated: boolean

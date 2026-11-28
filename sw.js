@@ -2,7 +2,7 @@
 //  Aligenígenas F.C — Service Worker (PWA offline support)
 // ═══════════════════════════════════════════════════════
 
-const CACHE_NAME = 'alienigenasfc-v3';
+const CACHE_NAME = 'alienigenasfc-v4';
 
 // App shell files to cache for offline use
 const APP_SHELL = [

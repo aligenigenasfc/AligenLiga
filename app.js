@@ -191,8 +191,229 @@ function applyPermissionsToUI() {
 let state = {
     players: [],
     currentTournament: null,
-    history: []
+    history: [],
+    seasons: []
 };
+
+// ───── SEASONS ─────
+const LEGACY_SEASON = { id: 'legacy-2026', year: 2026, type: 'regular', startedAt: null, endedAt: null };
+
+function getSeasons() {
+    return state.seasons.length ? state.seasons : [LEGACY_SEASON];
+}
+
+function getActiveSeason() {
+    const list = getSeasons();
+    for (let i = list.length - 1; i >= 0; i--) {
+        if (!list[i].endedAt) return list[i];
+    }
+    return null;
+}
+
+const FRIENDLY_SEASON_ID = 'friendly';
+
+function seasonName(season) {
+    if (!season) return '';
+    if (season.id === FRIENDLY_SEASON_ID) return 'Amistosos';
+    return season.type === 'pre' ? `Pré Temporada - ${season.year}` : `Temporada ${season.year}`;
+}
+
+/** Próxima temporada: Temporada Y → Pré Temporada Y+1 → Temporada Y+1 → ... */
+function getNextSeasonSpec() {
+    const list = getSeasons();
+    const last = list[list.length - 1];
+    if (last.type === 'pre') return { year: last.year, type: 'regular' };
+    return { year: last.year + 1, type: 'pre' };
+}
+
+function getTournamentSeasonId(t) {
+    return t?.seasonId || LEGACY_SEASON.id;
+}
+
+/** Temporada "atual" (ativa, ou a última encerrada se não houver ativa) */
+function getCurrentSeasonId() {
+    const list = getSeasons();
+    return (getActiveSeason() || list[list.length - 1]).id;
+}
+
+const MAX_PLAYERS_TWO_TEAMS = 7;
+
+function getTotalRounds(t) {
+    return t?.twoTeams ? 1 : TOTAL_ROUNDS;
+}
+
+/** Move um torneio (atual ou do histórico) para fora da temporada (Amistosos) ou de volta à original */
+function setTournamentSeason(tournamentId, outOfSeason) {
+    if (!isAdmin()) { showToast('Sem permissão!'); return; }
+    const apply = t => {
+        if (outOfSeason) {
+            if (t.seasonId !== FRIENDLY_SEASON_ID) t.originalSeasonId = getTournamentSeasonId(t);
+            t.seasonId = FRIENDLY_SEASON_ID;
+        } else {
+            t.seasonId = t.originalSeasonId || getCurrentSeasonId();
+            delete t.originalSeasonId;
+        }
+    };
+    const inHistory = state.history.find(h => h.id === tournamentId);
+    if (inHistory) {
+        apply(inHistory);
+        const fields = { seasonId: inHistory.seasonId };
+        fields.originalSeasonId = inHistory.originalSeasonId !== undefined
+            ? inHistory.originalSeasonId
+            : firebase.firestore.FieldValue.delete();
+        db.collection('history').where('id', '==', tournamentId).get()
+            .then(snap => Promise.all(snap.docs.map(d => d.ref.update(fields))))
+            .catch(e => console.error('Erro ao atualizar temporada do torneio:', e));
+    }
+    if (state.currentTournament?.id === tournamentId) apply(state.currentTournament);
+    saveState();
+    hideModal();
+    showToast(outOfSeason ? '🤝 Torneio movido para fora da temporada.' : '📅 Torneio devolvido à temporada.');
+    renderCurrentView();
+}
+
+function renderTournamentSeasonToggle(t) {
+    if (!isAdmin() || !t) return '';
+    const out = t.seasonId === FRIENDLY_SEASON_ID;
+    return out
+        ? `<button class="btn btn-secondary btn-block btn-sm" style="margin-top:8px;" onclick="setTournamentSeason('${t.id}', false)">📅 Devolver à temporada</button>`
+        : `<button class="btn btn-secondary btn-block btn-sm" style="margin-top:8px;" onclick="setTournamentSeason('${t.id}', true)">🚫 Deixar fora da temporada</button>`;
+}
+
+/** Filtro de temporada nas estatísticas: null = temporada atual, 'all' = todas, ou o id da temporada */
+let statsSeasonFilter = null;
+
+/** Temporada usada nas estatísticas: a escolhida no filtro; senão a ativa, ou a última encerrada */
+function getStatsSeasonId() {
+    if (statsSeasonFilter) return statsSeasonFilter;
+    const list = getSeasons();
+    return (getActiveSeason() || list[list.length - 1]).id;
+}
+
+function inStatsSeason(t) {
+    const id = getStatsSeasonId();
+    return id === 'all' || getTournamentSeasonId(t) === id;
+}
+
+function setStatsSeasonFilter(value) {
+    statsSeasonFilter = value || null;
+    renderStats();
+}
+
+function renderStatsSeasonFilter() {
+    const current = getStatsSeasonId();
+    const active = getActiveSeason();
+    const options = getSeasons().slice().reverse()
+        .map(se => `<option value="${esc(se.id)}" ${current === se.id ? 'selected' : ''}>${esc(seasonName(se))}${active && active.id === se.id ? ' (atual)' : ''}</option>`)
+        .join('');
+    return `
+        <div class="input-group" style="margin-bottom:12px;">
+            <select onchange="setStatsSeasonFilter(this.value)" style="width:100%;">
+                ${options}
+                <option value="${FRIENDLY_SEASON_ID}" ${current === FRIENDLY_SEASON_ID ? 'selected' : ''}>🤝 Amistosos</option>
+                <option value="all" ${current === 'all' ? 'selected' : ''}>📚 Todas as temporadas</option>
+            </select>
+        </div>`;
+}
+
+function saveSeasons() {
+    db.collection('appData').doc('seasons').set({
+        list: state.seasons,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }).catch(e => console.error('Erro ao salvar temporadas:', e));
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
+}
+
+function startSeason() {
+    if (!isAdmin()) { showToast('Sem permissão!'); return; }
+    if (getActiveSeason()) { showToast('Encerre a temporada atual primeiro!'); return; }
+    const spec = getNextSeasonSpec();
+    if (!state.seasons.length) state.seasons = [{ ...LEGACY_SEASON }];
+    state.seasons.push({
+        id: `${spec.type}-${spec.year}`,
+        year: spec.year,
+        type: spec.type,
+        startedAt: new Date().toISOString(),
+        endedAt: null
+    });
+    saveSeasons();
+    showToast(`✅ ${seasonName(spec)} iniciada!`);
+    renderAdmin();
+}
+
+function endSeason() {
+    if (!isAdmin()) { showToast('Sem permissão!'); return; }
+    const active = getActiveSeason();
+    if (!active) return;
+    if (!state.seasons.length) state.seasons = [{ ...LEGACY_SEASON }];
+    const target = state.seasons.find(x => x.id === active.id);
+    target.endedAt = new Date().toISOString();
+    saveSeasons();
+    showToast(`${seasonName(target)} encerrada.`);
+    renderAdmin();
+}
+
+function confirmStartSeason() {
+    const spec = getNextSeasonSpec();
+    showModal(`
+        <div class="modal-title">🆕 Iniciar ${esc(seasonName(spec))}?</div>
+        <p style="text-align:center;color:var(--text-secondary);margin-bottom:16px;">
+            Os próximos torneios criados serão agrupados nesta temporada. Nenhum torneio anterior é alterado.
+        </p>
+        <div class="modal-actions">
+            <button class="btn btn-secondary" onclick="hideModal()">Cancelar</button>
+            <button class="btn btn-primary" onclick="hideModal();startSeason()">Iniciar</button>
+        </div>
+    `);
+}
+
+function confirmEndSeason() {
+    const active = getActiveSeason();
+    showModal(`
+        <div class="modal-title">⚠️ Encerrar ${esc(seasonName(active))}?</div>
+        <p style="text-align:center;color:var(--text-secondary);margin-bottom:16px;">
+            Não será possível criar novos torneios até iniciar uma nova temporada. Os torneios existentes são mantidos.
+        </p>
+        <div class="modal-actions">
+            <button class="btn btn-secondary" onclick="hideModal()">Cancelar</button>
+            <button class="btn btn-danger" onclick="hideModal();endSeason()">Encerrar</button>
+        </div>
+    `);
+}
+
+function renderSeasonAdminSection() {
+    const active = getActiveSeason();
+    const list = getSeasons();
+    const next = getNextSeasonSpec();
+    const countFor = id => state.history.filter(h => getTournamentSeasonId(h) === id).length
+        + (state.currentTournament && getTournamentSeasonId(state.currentTournament) === id
+            && !state.history.some(h => h.id === state.currentTournament.id) ? 1 : 0);
+    return `
+        <div class="admin-form" style="margin-top:12px;">
+            <h3 style="margin-bottom:12px;font-size:0.95rem;">📅 Temporadas</h3>
+            <div class="notice notice-info" style="margin-bottom:10px;font-size:0.78rem;">
+                ${active ? `Temporada atual: <strong>${esc(seasonName(active))}</strong>` : 'Nenhuma temporada ativa — novos torneios estão bloqueados.'}
+            </div>
+            <button class="btn btn-primary btn-block" onclick="confirmStartSeason()" ${active ? 'disabled' : ''}>
+                🆕 Iniciar nova temporada${active ? '' : ` (${esc(seasonName(next))})`}
+            </button>
+            <button class="btn btn-danger btn-block" style="margin-top:8px;" onclick="confirmEndSeason()" ${active ? '' : 'disabled'}>
+                🏁 Encerrar temporada
+            </button>
+            <div style="margin-top:12px;font-size:0.8rem;">
+                ${list.slice().reverse().map(se => `
+                    <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">
+                        <span>${esc(seasonName(se))}${se.endedAt ? '' : ' 🟢'}</span>
+                        <span style="color:var(--text-muted);">${countFor(se.id)} torneio(s)</span>
+                    </div>`).join('')}
+                <div style="display:flex;justify-content:space-between;padding:4px 0;">
+                    <span>🤝 Amistosos</span>
+                    <span style="color:var(--text-muted);">${countFor(FRIENDLY_SEASON_ID)} torneio(s)</span>
+                </div>
+            </div>
+        </div>
+    `;
+}
 
 function normalizeMatchDurationMinutes(value) {
     const minutes = Number.parseInt(value, 10);
@@ -416,6 +637,10 @@ async function loadState() {
         cleanupDuplicateHistoryDocs(histSnap.docs)
             .catch(e => console.error('Erro ao limpar histórico duplicado:', e));
 
+        // Seasons
+        const seasonsDoc = await db.collection('appData').doc('seasons').get();
+        state.seasons = seasonsDoc.exists ? (seasonsDoc.data().list || []) : [];
+
         // Also cache to localStorage
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
 
@@ -428,6 +653,7 @@ async function loadState() {
                 state.players = s.players || [];
                 state.currentTournament = s.currentTournament || null;
                 state.history = normalizeHistoryEntries(s.history || []);
+                state.seasons = s.seasons || [];
             }
         } catch (e2) { console.error('Fallback localStorage falhou:', e2); }
     }
@@ -508,6 +734,17 @@ function startRealtimeSync() {
         }
     }, err => {
         console.warn('Realtime sync error:', err);
+    });
+
+    // Listen for seasons changes
+    db.collection('appData').doc('seasons').onSnapshot(doc => {
+        const list = doc.exists ? (doc.data().list || []) : [];
+        if (JSON.stringify(list) !== JSON.stringify(state.seasons)) {
+            state.seasons = list;
+            if (['tournament', 'admin'].includes(currentView)) renderCurrentView();
+        }
+    }, err => {
+        console.warn('Realtime sync (seasons) error:', err);
     });
 
     // Listen for players changes
@@ -663,22 +900,28 @@ function renderPlayers() {
 // ═══════════════════════════════════════════════════
 // TOURNAMENT MANAGEMENT
 // ═══════════════════════════════════════════════════
-function createTournament() {
+function createTournament(friendly = false, twoTeams = false) {
     if (!canCreateTournament()) { showToast('Sem permissão!'); return; }
     if (state.players.length < 3) {
         showToast('Cadastre ao menos 3 jogadores primeiro!');
         return;
     }
+    const activeSeason = getActiveSeason();
+    if (!friendly && !activeSeason) {
+        showToast('Nenhuma temporada ativa! O admin precisa iniciar uma.');
+        return;
+    }
     state.currentTournament = {
         id: uid(),
+        seasonId: friendly ? FRIENDLY_SEASON_ID : activeSeason.id,
+        friendly: !!friendly,
+        twoTeams: !!twoTeams,
         createdAt: new Date().toISOString(),
         status: 'setup', // setup → scheduling → in_progress → finished
         matchDurationMinutes: DEFAULT_MATCH_DURATION_MINUTES,
-        teams: [
-            { id: uid(), name: DEFAULT_TEAMS[0].name, color: DEFAULT_TEAMS[0].hex, imgLeft: DEFAULT_TEAMS[0].imgLeft, imgRight: DEFAULT_TEAMS[0].imgRight, players: [], designatedGoalkeeperId: null },
-            { id: uid(), name: DEFAULT_TEAMS[1].name, color: DEFAULT_TEAMS[1].hex, imgLeft: DEFAULT_TEAMS[1].imgLeft, imgRight: DEFAULT_TEAMS[1].imgRight, players: [], designatedGoalkeeperId: null },
-            { id: uid(), name: DEFAULT_TEAMS[2].name, color: DEFAULT_TEAMS[2].hex, imgLeft: DEFAULT_TEAMS[2].imgLeft, imgRight: DEFAULT_TEAMS[2].imgRight, players: [], designatedGoalkeeperId: null },
-        ],
+        teams: [0, 1, 2].slice(0, twoTeams ? 2 : 3).map(i => (
+            { id: uid(), name: DEFAULT_TEAMS[i].name, color: DEFAULT_TEAMS[i].hex, imgLeft: DEFAULT_TEAMS[i].imgLeft, imgRight: DEFAULT_TEAMS[i].imgRight, players: [], designatedGoalkeeperId: null }
+        )),
         matches: [],
         // scheduling state
         match1Selection: { home: null, away: null },
@@ -689,6 +932,22 @@ function createTournament() {
     };
     saveState();
     renderTournament();
+}
+
+function chooseTwoTeamsSeason() {
+    if (!canCreateTournament()) { showToast('Sem permissão!'); return; }
+    const active = getActiveSeason();
+    showModal(`
+        <div class="modal-title">⚔️ Torneio de 2 Times</div>
+        <p style="text-align:center;color:var(--text-secondary);margin-bottom:16px;">
+            Jogo único, máximo de ${MAX_PLAYERS_TWO_TEAMS} jogadores por time. Em qual temporada ele entra?
+        </p>
+        <div class="modal-actions" style="flex-direction:column;gap:8px;">
+            ${active ? `<button class="btn btn-primary btn-block" onclick="hideModal();createTournament(false, true)">📅 ${esc(seasonName(active))}</button>` : ''}
+            <button class="btn btn-secondary btn-block" onclick="hideModal();createTournament(true, true)">🤝 Amistoso (fora da temporada)</button>
+            <button class="btn btn-secondary btn-block" onclick="hideModal()">Cancelar</button>
+        </div>
+    `);
 }
 
 function resetTournament() {
@@ -856,6 +1115,11 @@ function assignPlayerToTeam(playerId, teamId) {
     });
     // Add to target team
     const team = getTeam(teamId);
+    if (team && t.twoTeams && team.players.length >= MAX_PLAYERS_TWO_TEAMS) {
+        showToast(`Máximo de ${MAX_PLAYERS_TWO_TEAMS} jogadores por time!`);
+        renderTournament();
+        return;
+    }
     if (team && !team.players.includes(playerId)) {
         team.players.push(playerId);
     }
@@ -900,6 +1164,7 @@ function canStartTournament() {
     const t = state.currentTournament;
     if (!t) return false;
     // Each team must have at least 1 player
+    if (t.twoTeams && t.teams.some(team => team.players.length > MAX_PLAYERS_TWO_TEAMS)) return false;
     return t.teams.every(team => team.players.length >= 1);
 }
 
@@ -909,7 +1174,14 @@ function startTournament() {
         showToast('Cada time precisa de pelo menos 1 jogador!');
         return;
     }
-    state.currentTournament.status = 'scheduling';
+    const t = state.currentTournament;
+    if (t.twoTeams) {
+        // Dois times, jogo único: dispensa a escolha do Jogo 1
+        selectMatch1Teams(t.teams[0].id, t.teams[1].id);
+        switchView('matches');
+        return;
+    }
+    t.status = 'scheduling';
     saveState();
     switchView('matches');
 }
@@ -922,7 +1194,7 @@ function renderTournament() {
         container.innerHTML = `
             <div class="view-header">
                 <h2>🏆 Torneio</h2>
-                <p class="view-subtitle">Configure um novo torneio semanal</p>
+                <p class="view-subtitle">${seasonTitleHtml()}</p>
             </div>
             <div class="empty-state">
                 <div class="empty-state-icon">🏆</div>
@@ -932,8 +1204,14 @@ function renderTournament() {
             ${canCreateTournament() ? `
             <button class="btn btn-gold btn-block btn-lg" onclick="createTournament()">
                 🏆 Novo Torneio
+            </button>
+            <button class="btn btn-secondary btn-block" style="margin-top:8px;" onclick="createTournament(true)">
+                🤝 Novo Torneio Amistoso
+            </button>
+            <button class="btn btn-secondary btn-block" style="margin-top:8px;" onclick="chooseTwoTeamsSeason()">
+                ⚔️ Novo Torneio de 2 Times
             </button>` : ''}
-            ${state.history.length > 0 ? renderHistorySection() : ''}
+            ${state.history.some(h => getTournamentSeasonId(h) === getCurrentSeasonId()) ? renderHistorySection() : ''}
         `;
         return;
     }
@@ -944,6 +1222,7 @@ function renderTournament() {
         container.innerHTML = `
             <div class="view-header">
                 <h2>🏆 Torneio em Andamento</h2>
+                <p class="view-subtitle">${seasonTitleHtml()}</p>
             </div>
             <div class="notice notice-info">
                 ⚽ O torneio está em andamento. Vá para <strong>Partidas</strong> para continuar.
@@ -951,6 +1230,7 @@ function renderTournament() {
             <button class="btn btn-secondary btn-block" onclick="switchView('matches')">
                 Ir para Partidas
             </button>
+            ${renderTournamentSeasonToggle(t)}
             ${canResetTournament() ? `
             <div class="divider"></div>
             <button class="btn btn-danger btn-block btn-sm" onclick="confirmResetTournament()">
@@ -963,12 +1243,18 @@ function renderTournament() {
     }
 }
 
+function seasonTitleHtml() {
+    if (state.currentTournament?.seasonId === FRIENDLY_SEASON_ID) return '🤝 Amistoso (fora de temporada)';
+    const active = getActiveSeason();
+    return active ? `📅 ${esc(seasonName(active))}` : '📅 Sem temporada ativa';
+}
+
 function renderHistorySection() {
     return `
         <div class="divider"></div>
         <div class="stats-section">
             <h3>📜 Histórico</h3>
-            ${state.history.slice(-5).reverse().map(h => `
+            ${state.history.filter(h => getTournamentSeasonId(h) === getCurrentSeasonId()).slice(-5).reverse().map(h => `
                 <div class="card" style="padding:10px 14px;margin-bottom:6px;">
                     <small style="color:var(--text-muted)">${new Date(h.createdAt).toLocaleDateString('pt-BR')}</small>
                     <div style="font-weight:600;font-size:0.85rem;">
@@ -1006,7 +1292,7 @@ function renderTournamentSetup(container) {
     container.innerHTML = `
         <div class="view-header">
             <h2>🏆 Configurar Torneio</h2>
-            <p class="view-subtitle">Monte os 3 times e distribua os jogadores</p>
+            <p class="view-subtitle">${seasonTitleHtml()} · ${t.twoTeams ? `Monte os 2 times (máx. ${MAX_PLAYERS_TWO_TEAMS} jogadores por time) · jogo único` : 'Monte os 3 times e distribua os jogadores'}</p>
         </div>
 
         ${canCreateTournament() ? `
@@ -1081,7 +1367,7 @@ function renderTournamentSetup(container) {
                         </select>
                     </div>
                 ` : ''}
-                ${canEdit && (unassigned.length > 0 || team.players.length === 0) ? `
+                ${canEdit && (unassigned.length > 0 || team.players.length === 0) && !(t.twoTeams && team.players.length >= MAX_PLAYERS_TWO_TEAMS) ? `
                     <div style="margin-top:8px;">
                         <select onchange="if(this.value)assignPlayerToTeam(this.value,'${team.id}');this.value='';">
                             <option value="">+ Adicionar jogador...</option>
@@ -1099,6 +1385,7 @@ function renderTournamentSetup(container) {
             </div>
         ` : ''}
 
+        ${renderTournamentSeasonToggle(t)}
         ${canStartTournamentAction() ? `
         <button class="btn btn-primary btn-block btn-lg" onclick="startTournament()"
                 ${canStartTournament() ? '' : 'disabled'}>
@@ -1672,7 +1959,7 @@ function confirmEndMatch(matchIdx) {
                 <span style="margin:0 8px;">${match.homeScore} × ${match.awayScore}</span>
                 <span style="color:${awayTeam.color}">${esc(awayTeam.name)}</span>
             </div>
-            <small style="color:var(--text-muted);">Jogo ${match.round} de ${TOTAL_ROUNDS}</small>
+            <small style="color:var(--text-muted);">Jogo ${match.round} de ${getTotalRounds(state.currentTournament)}</small>
         </div>
         <p style="text-align:center;color:var(--text-secondary);font-size:0.85rem;">
             Após encerrar, somente o Admin Geral poderá reabrir esta partida para editar o placar.
@@ -1782,7 +2069,7 @@ function finalizeMatch(matchIdx) {
     saveState();
 
     // After match 1: determine who stays (only if schedule not yet generated)
-    if (matchIdx === 0 && !t.scheduleGenerated) {
+    if (matchIdx === 0 && !t.scheduleGenerated && !t.twoTeams) {
         if (match.homeScore > match.awayScore) {
             handleMatch1Result(match.homeTeamId, match.awayTeamId);
             return;
@@ -2040,7 +2327,7 @@ function renderActiveMatch(match, idx) {
 
     let html = `
         <div class="scoreboard">
-            <div class="match-label">Jogo ${match.round} de ${TOTAL_ROUNDS}</div>
+            <div class="match-label">Jogo ${match.round} de ${getTotalRounds(t)}</div>
             <span class="match-status-badge badge-live">🔴 AO VIVO</span>
 
             <div class="score-display">
@@ -2580,7 +2867,7 @@ function getAllTimeDefenderStats() {
     });
 
     const cur = state.currentTournament;
-    if (cur && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
+    if (cur && inStatsSeason(cur) && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
         getDefenderStatsForTournament(cur).forEach(d => {
             addDefData(d.playerId, d.name, d.goalsAgainst, d.matches);
         });
@@ -2610,7 +2897,7 @@ function resolvePlayerName(playerId, tournament) {
 
 /** Get all finished tournaments from history */
 function getFinishedHistory() {
-    return state.history.filter(h => h.status === 'finished' && h.champion);
+    return state.history.filter(h => h.status === 'finished' && h.champion && inStatsSeason(h));
 }
 
 /**
@@ -2739,7 +3026,7 @@ function getAllTimeTopScorers() {
 
     // Also include current tournament if it has finished matches and is not yet in history
     const cur = state.currentTournament;
-    if (cur && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
+    if (cur && inStatsSeason(cur) && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
         const curScorers = new Set();
         cur.matches.filter(m => m.status === 'finished').forEach(match => {
             match.goals.forEach(goal => {
@@ -2801,7 +3088,7 @@ function getAllTimeGoalkeeperStats() {
 
     // Also include current tournament if it is not yet in history
     const cur = state.currentTournament;
-    if (cur && cur.status !== 'finished') {
+    if (cur && inStatsSeason(cur) && cur.status !== 'finished') {
         cur.matches.filter(m => m.status === 'finished').forEach(match => {
             addGkData(match.homeGoalkeeper, match.awayScore, match.homeScore, null);
             addGkData(match.awayGoalkeeper, match.homeScore, match.awayScore, null);
@@ -2826,10 +3113,14 @@ function getAllTimeGamesPlayed() {
         t.matches.filter(m => m.status === 'finished').forEach(match => {
             const homeTeam = t.teams.find(tm => tm.id === match.homeTeamId);
             const awayTeam = t.teams.find(tm => tm.id === match.awayTeamId);
-            if (homeTeam) homeTeam.players.forEach(pid => {
-                playerGames[pid] = (playerGames[pid] || 0) + 1;
-            });
-            if (awayTeam) awayTeam.players.forEach(pid => {
+            // Set evita contar duas vezes quem está no time e também é o goleiro da partida
+            const inMatch = new Set([
+                ...(homeTeam?.players || []),
+                ...(awayTeam?.players || []),
+                match.homeGoalkeeper,
+                match.awayGoalkeeper
+            ].filter(Boolean));
+            inMatch.forEach(pid => {
                 playerGames[pid] = (playerGames[pid] || 0) + 1;
             });
         });
@@ -2848,7 +3139,7 @@ function getAllTimeGamesPlayed() {
 
     // Current tournament (only if not yet finished and in history)
     const cur = state.currentTournament;
-    if (cur && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
+    if (cur && inStatsSeason(cur) && cur.status !== 'finished' && cur.matches.some(m => m.status === 'finished')) {
         const pg = countPlayerInTournament(cur);
         Object.entries(pg).forEach(([pid, games]) => {
             const name = getPlayerName(pid);
@@ -2900,9 +3191,9 @@ function renderStats() {
     if (statsSubTab === 'tournament') {
         html += renderTournamentStats(hasCurrentData);
     } else if (statsSubTab === 'alltime') {
-        html += renderAllTimeStats(hasHistoryData);
+        html += renderStatsSeasonFilter() + renderAllTimeStats(hasHistoryData);
     } else if (statsSubTab === 'teambuilder' && isAdmin()) {
-        html += renderTeamBuilderStats();
+        html += renderStatsSeasonFilter() + renderTeamBuilderStats();
     }
 
     container.innerHTML = html;
@@ -3016,7 +3307,7 @@ function renderTournamentStats(hasData) {
 function renderAllTimeStats(hasData) {
     const finishedEntries = state.history
         .map((entry, index) => ({ entry, index }))
-        .filter(({ entry }) => entry.status === 'finished' && entry.champion)
+        .filter(({ entry }) => entry.status === 'finished' && entry.champion && inStatsSeason(entry))
         .sort((a, b) => getHistoryEntryTimestamp(b.entry) - getHistoryEntryTimestamp(a.entry));
     const finished = finishedEntries.map(({ entry }) => entry);
 
@@ -3038,439 +3329,495 @@ function renderAllTimeStats(hasData) {
         </div>
     `;
 
-    // 1. Most Championships
-    const champions = getAllTimeChampions();
-    if (champions.length > 0) {
-        const tournamentsPlayedMap = new Map(getAllTimeGamesPlayed().map(player => [player.playerId, player.tournamentsPlayed]));
-        html += `
-            <div class="stats-section">
-                <h3>🏆 Mais Títulos</h3>
-                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
-                <table class="stats-table">
-                    <thead><tr><th>#</th><th>Jogador</th><th>Títulos</th><th>% Aproveitamento</th></tr></thead>
-                    <tbody>
-                        ${champions.map((c, i) => `
-                            <tr>
-                                <td>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</td>
-                                <td>
-                                    ${esc(c.name)}
-                                    <div style="font-size:0.7rem;color:var(--text-muted);">
-                                        ${c.teams.slice(-3).map(n => esc(n)).join(', ')}${c.teams.length > 3 ? '...' : ''}
-                                    </div>
-                                </td>
-                                <td style="font-weight:800;color:var(--gold);">${c.titles}</td>
-                                <td style="font-weight:700;color:var(--warning);">${(() => {
-                                    const tournamentsPlayed = tournamentsPlayedMap.get(c.playerId) || 0;
-                                    return tournamentsPlayed > 0 ? ((c.titles / tournamentsPlayed) * 100).toFixed(1) : '0.0';
-                                })()}%</td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-                </div>
-            </div>
-        `;
-    }
-
-    // 2. Win streak
-    const { current: streakPlayers, allTime: allTimeStreaks } = computeStreakData();
-    if (allTimeStreaks.length > 0) {
-        const currentStreakMap = {};
-        streakPlayers.forEach(p => { currentStreakMap[p.playerId] = p.currentStreak; });
-        html += `
-            <div class="stats-section">
-                <h3>🏅 Maiores Sequências de Vitórias</h3>
-                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
-                <table class="stats-table">
-                    <thead>
-                        <tr><th>#</th><th>Jogador</th><th>Sq. Atual</th><th>Melhor</th></tr>
-                    </thead>
-                    <tbody>
-                        ${allTimeStreaks.map((p, i) => `
-                            <tr>
-                                <td>${i + 1}</td>
-                                <td>${esc(p.name)}</td>
-                                <td>${currentStreakMap[p.playerId] || 0}</td>
-                                <td>
-                                    <span class="streak-best-btn" onclick="showStreakDetail('${p.playerId}')">
-                                        <span style="font-weight:800;">${p.bestStreak}</span>
-                                    </span>
-                                </td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-                </div>
-                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
-                    Clique na sequência para ver os torneios
-                </p>
-            </div>
-        `;
-    }
-
-    // 3. Most Games Played
-    const gamesPlayed = getAllTimeGamesPlayed();
-    if (gamesPlayed.length > 0) {
-        const totalTournaments = finished.length;
-        html += `
-            <div class="stats-section">
-                <h3>🎮 Mais Jogos</h3>
-                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
-                <table class="stats-table">
-                    <thead><tr><th>#</th><th>Jogador</th><th>Qtd Jogos</th><th>% Participação</th></tr></thead>
-                    <tbody>
-                        ${gamesPlayed.map((p, i) => `
-                            <tr>
-                                <td>${i + 1}</td>
-                                <td>${esc(p.name)}</td>
-                                <td style="font-weight:700;">${p.tournamentsPlayed}</td>
-                                <td style="font-weight:700;color:var(--warning);">${totalTournaments > 0 ? ((p.tournamentsPlayed / totalTournaments) * 100).toFixed(1) : '0.0'}%</td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-                </div>
-            </div>
-        `;
-    }
-
-    // 3. All-time Top Scorers
-    const scorers = getAllTimeTopScorers();
-    if (scorers.length > 0) {
-        // Build record-goals-per-tournament map: playerId -> { goals, historyIndex, teamName, date }
-        const bestTournamentMap = {};
-        getFinishedHistory().forEach(t => {
-            const hIdx = state.history.indexOf(t);
-            const goalsByPlayer = {};
-            t.matches.filter(m => m.status === 'finished').forEach(match => {
-                match.goals.forEach(goal => {
-                    goalsByPlayer[goal.playerId] = (goalsByPlayer[goal.playerId] || 0) + 1;
-                });
-            });
-            const date = t.finishedAt
-                ? new Date(t.finishedAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
-                : new Date(t.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-            Object.entries(goalsByPlayer).forEach(([pid, goals]) => {
-                const prev = bestTournamentMap[pid];
-                if (!prev || goals > prev.goals) {
-                    const team = (t.teams || []).find(tm => (tm.players || []).includes(pid));
-                    const teamName = team ? team.name : '';
-                    bestTournamentMap[pid] = { goals, historyIndex: hIdx, teamName, date };
-                }
-            });
-        });
-
-        html += `
-            <div class="stats-section">
-                <h3>⚽ Artilharia Geral</h3>
-                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
-                <table class="stats-table">
-                    <thead><tr><th>#</th><th>Jogador</th><th>Gols</th><th>Qtd Jogos</th><th>% G/J</th><th>+GF T</th></tr></thead>
-                    <tbody>
-                        ${scorers.map((s, i) => {
-                            const best = bestTournamentMap[s.playerId];
-                            const bestCell = best
-                                ? `<td style="font-weight:700;color:var(--accent);cursor:pointer;" title="${esc(best.teamName)} • ${best.date}" onclick="showTournamentDetails(${best.historyIndex})">${best.goals}</td>`
-                                : `<td style="color:var(--text-muted);">-</td>`;
-                            return `
-                            <tr>
-                                <td>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</td>
-                                <td>${esc(s.name)}</td>
-                                <td style="font-weight:800;color:var(--accent);">${s.goals}</td>
-                                <td style="color:var(--text-secondary);">${s.tournamentsPlayed}</td>
-                                <td style="font-weight:700;color:var(--warning);">${s.goalsPerGame.toFixed(2)}</td>
-                                ${bestCell}
-                            </tr>`;
-                        }).join('')}
-                    </tbody>
-                </table>
-                </div>
-                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
-                    J=Jogos | % G/J=Gols por jogo | +GF T=Melhor torneio (gols)
-                </p>
-            </div>
-        `;
-    }
-
-    // 4. All-time Goalkeeper stats
-    const gkStats = getAllTimeGoalkeeperStats();
-    if (gkStats.length > 0) {
-        html += `
-            <div class="stats-section">
-                <h3>🧤 Goleiros — Geral</h3>
-                <table class="stats-table">
-                    <thead>
-                        <tr><th>#</th><th>Goleiro</th><th>J</th><th>GS</th><th>Média</th><th>V</th><th>SG</th></tr>
-                    </thead>
-                    <tbody>
-                        ${gkStats.slice(0, 15).map((gk, i) => `
-                            <tr>
-                                <td>${i + 1}</td>
-                                <td>${esc(gk.name)}</td>
-                                <td>${gk.matches}</td>
-                                <td>${gk.goalsAgainst}</td>
-                                <td style="font-weight:700;color:${gk.matches ? (gk.goalsAgainst / gk.matches <= 1 ? 'var(--accent)' : gk.goalsAgainst / gk.matches <= 2 ? 'var(--warning)' : 'var(--danger)') : 'var(--text-muted)'}">
-                                    ${gk.matches ? (gk.goalsAgainst / gk.matches).toFixed(2) : '-'}
-                                </td>
-                                <td style="color:var(--accent);">${gk.wins}</td>
-                                <td>${gk.cleanSheets}</td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
-                    J=Jogos | GS=Gols Sofridos | Média=GS/J | V=Vitórias | SG=Sem Gol (Clean Sheet)
-                </p>
-            </div>
-        `;
-    }
-
-    // 5. All-time Defender stats
-    const allDefStats = getAllTimeDefenderStats();
-    if (allDefStats.length > 0) {
-        const finishedForDef = getFinishedHistory();
-        const defBestTournament = {};
-        finishedForDef.forEach(t => {
-            const finishedMatches = (t.matches || []).filter(m => m.status === 'finished');
-            const teamGoalsAgainst = {};
-            finishedMatches.forEach(match => {
-                [{ teamId: match.homeTeamId, ga: match.awayScore },
-                 { teamId: match.awayTeamId, ga: match.homeScore }].forEach(({ teamId, ga }) => {
-                    if (!teamGoalsAgainst[teamId]) teamGoalsAgainst[teamId] = 0;
-                    teamGoalsAgainst[teamId] += ga;
-                });
-            });
-            const gkIdsInT = new Set();
-            finishedMatches.forEach(match => {
-                if (match.homeGoalkeeper) gkIdsInT.add(match.homeGoalkeeper);
-                if (match.awayGoalkeeper) gkIdsInT.add(match.awayGoalkeeper);
-            });
-            const tIndex = state.history.indexOf(t);
-            const tDate = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
-            (t.teams || []).forEach(team => {
-                const ga = teamGoalsAgainst[team.id];
-                if (ga === undefined) return;
-                (team.players || []).forEach(playerId => {
-                    if (gkIdsInT.has(playerId)) return;
-                    const prev = defBestTournament[playerId];
-                    if (!prev || ga < prev.goalsAgainst) {
-                        defBestTournament[playerId] = { goalsAgainst: ga, historyIndex: tIndex, teamName: team.name, date: tDate };
-                    }
-                });
-            });
-        });
-
-        html += `
-            <div class="stats-section">
-                <h3>🛡️ Melhores Defensores — Geral</h3>
-                <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
-                <table class="stats-table">
-                    <thead>
-                        <tr><th>#</th><th>Jogador</th><th>J</th><th>GS</th><th>Média</th><th>-GS T</th></tr>
-                    </thead>
-                    <tbody>
-                        ${allDefStats.map((d, i) => {
-                            const avg = d.matches ? d.goalsAgainst / d.matches : 0;
-                            const avgColor = avg <= 1 ? 'var(--accent)' : avg <= 2 ? 'var(--warning)' : 'var(--danger)';
-                            const best = defBestTournament[d.playerId];
-                            const bestCell = best
-                                ? `<td style="cursor:pointer;color:var(--accent);font-weight:700;" title="${esc(best.teamName)} • ${best.date}" onclick="showTournamentDetails(${best.historyIndex})">${best.goalsAgainst}</td>`
-                                : `<td>-</td>`;
-                            return `
-                            <tr>
-                                <td>${i + 1}</td>
-                                <td>${esc(d.name)}</td>
-                                <td>${d.matches}</td>
-                                <td>${d.goalsAgainst}</td>
-                                <td style="font-weight:700;color:${avgColor}">${avg.toFixed(2)}</td>
-                                ${bestCell}
-                            </tr>`;
-                        }).join('')}
-                    </tbody>
-                </table>
-                </div>
-                <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
-                    J=Jogos | GS=Gols Sofridos pelo time | Média=GS/J | -GS T=Melhor torneio (gols sofridos)
-                </p>
-            </div>
-        `;
-    }
-
-    // 5b. Tournament records (most goals scored, least goals conceded, most points in a single tournament)
-    if (finished.length > 0) {
-        // Card 1: team with most goals scored in a single tournament
-        let bestScorer = null;
-        // Card 2: team with least goals conceded in a single tournament (min 9 matches played)
-        let bestDefender = null;
-        // Card 3: team with most points in a single tournament
-        let bestPoints = null;
-
-        finished.forEach(t => {
-            const date = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
-            const matches = t.matches || [];
-            const teams = t.teams || [];
-            const snapshot = t.playerSnapshot || {};
-
-            // accumulate per-team stats for this tournament
-            const teamStats = {};
-            teams.forEach(tm => {
-                teamStats[tm.id] = { id: tm.id, name: tm.name, color: tm.color || '#888', gf: 0, ga: 0, pts: 0, played: 0, players: tm.players || [] };
-            });
-
-            matches.forEach(m => {
-                if (m.status !== 'finished') return;
-                const home = teamStats[m.homeTeamId];
-                const away = teamStats[m.awayTeamId];
-                if (!home || !away) return;
-                home.gf += m.homeScore || 0;
-                home.ga += m.awayScore || 0;
-                away.gf += m.awayScore || 0;
-                away.ga += m.homeScore || 0;
-                home.played++;
-                away.played++;
-                if (m.homeScore > m.awayScore) { home.pts += WIN_PTS; away.pts += LOSS_PTS; }
-                else if (m.homeScore < m.awayScore) { home.pts += LOSS_PTS; away.pts += WIN_PTS; }
-                else { home.pts += DRAW_PTS; away.pts += DRAW_PTS; }
-            });
-
-            Object.values(teamStats).forEach(tm => {
-                const playerNames = (tm.players || []).map(pid => snapshot[pid] || pid).filter(Boolean);
-
-                if (!bestScorer || tm.gf > bestScorer.gf) {
-                    bestScorer = { ...tm, date, playerNames };
-                }
-                if (tm.played >= 9 && (!bestDefender || tm.ga < bestDefender.ga)) {
-                    bestDefender = { ...tm, date, playerNames };
-                }
-                if (!bestPoints || tm.pts > bestPoints.pts) {
-                    bestPoints = { ...tm, date, playerNames };
-                }
-            });
-        });
-
-        if (bestScorer || bestDefender || bestPoints) {
+    const sec_titles = (() => {
+        let html = '';
+        // 1. Most Championships
+        const champions = getAllTimeChampions();
+        if (champions.length > 0) {
+            const tournamentsPlayedMap = new Map(getAllTimeGamesPlayed().map(player => [player.playerId, player.tournamentsPlayed]));
             html += `
                 <div class="stats-section">
-                    <h3>🏅 Records de Torneio</h3>
-                    <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                        ${bestScorer ? `
-                        <div class="card" style="flex:1;min-width:200px;padding:12px 14px;">
-                            <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">⚽ Mais gols marcados</div>
-                            <div style="font-weight:700;font-size:1rem;color:${bestScorer.color}">${esc(bestScorer.name)}</div>
-                            <div style="font-size:1.4rem;font-weight:800;color:var(--text)">${bestScorer.gf} <span style="font-size:0.75rem;font-weight:400;color:var(--text-muted)">gols</span></div>
-                            <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">${bestScorer.date}</div>
-                            <div style="font-size:0.72rem;color:var(--text-muted)">${bestScorer.playerNames.map(n => esc(n)).join(', ')}</div>
-                        </div>
-                        ` : ''}
-                        ${bestDefender ? `
-                        <div class="card" style="flex:1;min-width:200px;padding:12px 14px;">
-                            <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">🛡️ Menos gols sofridos</div>
-                            <div style="font-weight:700;font-size:1rem;color:${bestDefender.color}">${esc(bestDefender.name)}</div>
-                            <div style="font-size:1.4rem;font-weight:800;color:var(--text)">${bestDefender.ga} <span style="font-size:0.75rem;font-weight:400;color:var(--text-muted)">gols sofridos</span></div>
-                            <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">${bestDefender.date}</div>
-                            <div style="font-size:0.72rem;color:var(--text-muted)">${bestDefender.playerNames.map(n => esc(n)).join(', ')}</div>
-                        </div>
-                        ` : ''}
-                        ${bestPoints ? `
-                        <div class="card" style="flex:1;min-width:200px;padding:12px 14px;">
-                            <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">📈 Mais pontos</div>
-                            <div style="font-weight:700;font-size:1rem;color:${bestPoints.color}">${esc(bestPoints.name)}</div>
-                            <div style="font-size:1.4rem;font-weight:800;color:var(--text)">${bestPoints.pts} <span style="font-size:0.75rem;font-weight:400;color:var(--text-muted)">pts</span></div>
-                            <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">${bestPoints.date}</div>
-                            <div style="font-size:0.72rem;color:var(--text-muted)">${bestPoints.playerNames.map(n => esc(n)).join(', ')}</div>
-                        </div>
-                        ` : ''}
+                    <h3>🏆 Mais Títulos</h3>
+                    <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                    <table class="stats-table">
+                        <thead><tr><th>#</th><th>Jogador</th><th>Títulos</th><th>% Aproveitamento</th></tr></thead>
+                        <tbody>
+                            ${champions.map((c, i) => `
+                                <tr>
+                                    <td>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</td>
+                                    <td>
+                                        ${esc(c.name)}
+                                        <div style="font-size:0.7rem;color:var(--text-muted);">
+                                            ${c.teams.slice(-3).map(n => esc(n)).join(', ')}${c.teams.length > 3 ? '...' : ''}
+                                        </div>
+                                    </td>
+                                    <td style="font-weight:800;color:var(--gold);">${c.titles}</td>
+                                    <td style="font-weight:700;color:var(--warning);">${(() => {
+                                        const tournamentsPlayed = tournamentsPlayedMap.get(c.playerId) || 0;
+                                        return tournamentsPlayed > 0 ? ((c.titles / tournamentsPlayed) * 100).toFixed(1) : '0.0';
+                                    })()}%</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
                     </div>
                 </div>
             `;
         }
-    }
 
-    // 6. Tournament history list
-    if (finished.length > 0) {
-        html += `
-            <div class="stats-section">
-                <h3>📜 Histórico de Torneios</h3>
-                ${finishedEntries.map(({ entry: t, index }) => {
-                    const date = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
-                    return `
-                        <div class="card" style="padding:10px 14px;margin-bottom:6px;cursor:pointer;" onclick="showTournamentDetails(${index})">
-                            <div style="display:flex;justify-content:space-between;align-items:center;">
-                                <div>
-                                    <small style="color:var(--text-muted)">${date}</small>
-                                    <div style="font-weight:600;font-size:0.85rem;">
-                                        ${t.teams.map(tm => esc(tm.name)).join(' × ')}
-                                    </div>
-                                </div>
-                                <div style="text-align:right;display:flex;align-items:center;gap:8px;">
-                                    <div>
-                                        ${t.champion ? `
-                                            <div style="font-size:0.75rem;color:var(--gold);font-weight:700;">🏆 ${esc(t.champion.teamName)}</div>
-                                            <div style="font-size:0.7rem;color:var(--text-muted);">${t.champion.pts}pts | ${t.champion.gf}gols</div>
-                                        ` : ''}
-                                    </div>
-                                    <span style="font-size:1.2rem;color:var(--text-muted);">›</span>
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                }).join('')}
-            </div>
-        `;
-    }
 
-    // 7. Team wins
-    if (finished.length > 0) {
-        const teamWins = {};
-        finished.forEach(t => {
-            // count participations for every team in the tournament
-            (t.teams || []).forEach(tm => {
-                const key = tm.name.trim().toLowerCase();
-                if (!teamWins[key]) teamWins[key] = { name: tm.name, color: tm.color || '#888', wins: 0, played: 0 };
-                teamWins[key].played++;
-                teamWins[key].color = tm.color || teamWins[key].color;
-            });
-            // count win for champion team
-            if (t.champion) {
-                const key = t.champion.teamName.trim().toLowerCase();
-                if (teamWins[key]) teamWins[key].wins++;
-            }
-        });
+        return html;
+    })();
 
-        const sorted = Object.values(teamWins)
-            .filter(t => t.played > 0)
-            .sort((a, b) => b.wins - a.wins || b.played - a.played);
-        const maxWins = sorted[0]?.wins || 1;
-
-        html += `
-            <div class="stats-section">
-                <h3>🥇 Vitórias por Time</h3>
-                <div class="team-wins-card">
-                    ${sorted.map(t => {
-                        const pct = Math.round((t.wins / maxWins) * 100);
-                        const rate = t.played > 0 ? ((t.wins / t.played) * 100).toFixed(0) : 0;
-                        return `
-                        <div class="team-wins-row">
-                            <div class="team-wins-info">
-                                <span class="team-wins-dot" style="background:${t.color}"></span>
-                                <span class="team-wins-name">${esc(t.name)}</span>
-                            </div>
-                            <div class="team-wins-bar-wrap">
-                                <div class="team-wins-bar" style="--bar-pct:${pct}%;background:${t.color};"></div>
-                            </div>
-                            <div class="team-wins-stats">
-                                <span class="team-wins-count" style="color:${t.color}">${t.wins}</span>
-                                <span class="team-wins-rate">${rate}%</span>
-                            </div>
-                        </div>`;
-                    }).join('')}
-                    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:8px;">
-                        Vitórias | % aproveitamento (vitórias ÷ participações)
+    const sec_streak = (() => {
+        let html = '';
+        // 2. Win streak
+        const { current: streakPlayers, allTime: allTimeStreaks } = computeStreakData();
+        if (allTimeStreaks.length > 0) {
+            const currentStreakMap = {};
+            streakPlayers.forEach(p => { currentStreakMap[p.playerId] = p.currentStreak; });
+            html += `
+                <div class="stats-section">
+                    <h3>🏅 Maiores Sequências de Vitórias</h3>
+                    <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                    <table class="stats-table">
+                        <thead>
+                            <tr><th>#</th><th>Jogador</th><th>Sq. Atual</th><th>Melhor</th></tr>
+                        </thead>
+                        <tbody>
+                            ${allTimeStreaks.map((p, i) => `
+                                <tr>
+                                    <td>${i + 1}</td>
+                                    <td>${esc(p.name)}</td>
+                                    <td>${currentStreakMap[p.playerId] || 0}</td>
+                                    <td>
+                                        <span class="streak-best-btn" onclick="showStreakDetail('${p.playerId}')">
+                                            <span style="font-weight:800;">${p.bestStreak}</span>
+                                        </span>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                    </div>
+                    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                        Clique na sequência para ver os torneios
                     </p>
                 </div>
-            </div>
-        `;
-    }
+            `;
+        }
+
+
+        return html;
+    })();
+
+    const sec_games = (() => {
+        let html = '';
+        // 3. Most Games Played
+        const gamesPlayed = getAllTimeGamesPlayed();
+        if (gamesPlayed.length > 0) {
+            const totalTournaments = finished.length;
+            html += `
+                <div class="stats-section">
+                    <h3>🎮 Mais Jogos</h3>
+                    <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                    <table class="stats-table">
+                        <thead><tr><th>#</th><th>Jogador</th><th>Qtd Jogos</th><th>% Participação</th></tr></thead>
+                        <tbody>
+                            ${gamesPlayed.map((p, i) => `
+                                <tr>
+                                    <td>${i + 1}</td>
+                                    <td>${esc(p.name)}</td>
+                                    <td style="font-weight:700;">${p.tournamentsPlayed}</td>
+                                    <td style="font-weight:700;color:var(--warning);">${totalTournaments > 0 ? ((p.tournamentsPlayed / totalTournaments) * 100).toFixed(1) : '0.0'}%</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                    </div>
+                </div>
+            `;
+        }
+
+
+        return html;
+    })();
+
+    const sec_scorers = (() => {
+        let html = '';
+        // 3. All-time Top Scorers
+        const scorers = getAllTimeTopScorers();
+        if (scorers.length > 0) {
+            // Build record-goals-per-tournament map: playerId -> { goals, historyIndex, teamName, date }
+            const bestTournamentMap = {};
+            getFinishedHistory().forEach(t => {
+                const hIdx = state.history.indexOf(t);
+                const goalsByPlayer = {};
+                t.matches.filter(m => m.status === 'finished').forEach(match => {
+                    match.goals.forEach(goal => {
+                        goalsByPlayer[goal.playerId] = (goalsByPlayer[goal.playerId] || 0) + 1;
+                    });
+                });
+                const date = t.finishedAt
+                    ? new Date(t.finishedAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+                    : new Date(t.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                Object.entries(goalsByPlayer).forEach(([pid, goals]) => {
+                    const prev = bestTournamentMap[pid];
+                    if (!prev || goals > prev.goals) {
+                        const team = (t.teams || []).find(tm => (tm.players || []).includes(pid));
+                        const teamName = team ? team.name : '';
+                        bestTournamentMap[pid] = { goals, historyIndex: hIdx, teamName, date };
+                    }
+                });
+            });
+
+            html += `
+                <div class="stats-section">
+                    <h3>⚽ Artilharia Geral</h3>
+                    <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                    <table class="stats-table">
+                        <thead><tr><th>#</th><th>Jogador</th><th>Gols</th><th>Qtd Jogos</th><th>% G/J</th><th>+GF T</th></tr></thead>
+                        <tbody>
+                            ${scorers.map((s, i) => {
+                                const best = bestTournamentMap[s.playerId];
+                                const bestCell = best
+                                    ? `<td style="font-weight:700;color:var(--accent);cursor:pointer;" title="${esc(best.teamName)} • ${best.date}" onclick="showTournamentDetails(${best.historyIndex})">${best.goals}</td>`
+                                    : `<td style="color:var(--text-muted);">-</td>`;
+                                return `
+                                <tr>
+                                    <td>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</td>
+                                    <td>${esc(s.name)}</td>
+                                    <td style="font-weight:800;color:var(--accent);">${s.goals}</td>
+                                    <td style="color:var(--text-secondary);">${s.tournamentsPlayed}</td>
+                                    <td style="font-weight:700;color:var(--warning);">${s.goalsPerGame.toFixed(2)}</td>
+                                    ${bestCell}
+                                </tr>`;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                    </div>
+                    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                        J=Jogos | % G/J=Gols por jogo | +GF T=Melhor torneio (gols)
+                    </p>
+                </div>
+            `;
+        }
+
+
+        return html;
+    })();
+
+    const sec_gk = (() => {
+        let html = '';
+        // 4. All-time Goalkeeper stats
+        const gkStats = getAllTimeGoalkeeperStats();
+        if (gkStats.length > 0) {
+            html += `
+                <div class="stats-section">
+                    <h3>🧤 Goleiros — Geral</h3>
+                    <table class="stats-table">
+                        <thead>
+                            <tr><th>#</th><th>Goleiro</th><th>J</th><th>GS</th><th>Média</th><th>V</th><th>SG</th></tr>
+                        </thead>
+                        <tbody>
+                            ${gkStats.slice(0, 15).map((gk, i) => `
+                                <tr>
+                                    <td>${i + 1}</td>
+                                    <td>${esc(gk.name)}</td>
+                                    <td>${gk.matches}</td>
+                                    <td>${gk.goalsAgainst}</td>
+                                    <td style="font-weight:700;color:${gk.matches ? (gk.goalsAgainst / gk.matches <= 1 ? 'var(--accent)' : gk.goalsAgainst / gk.matches <= 2 ? 'var(--warning)' : 'var(--danger)') : 'var(--text-muted)'}">
+                                        ${gk.matches ? (gk.goalsAgainst / gk.matches).toFixed(2) : '-'}
+                                    </td>
+                                    <td style="color:var(--accent);">${gk.wins}</td>
+                                    <td>${gk.cleanSheets}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                        J=Jogos | GS=Gols Sofridos | Média=GS/J | V=Vitórias | SG=Sem Gol (Clean Sheet)
+                    </p>
+                </div>
+            `;
+        }
+
+
+        return html;
+    })();
+
+    const sec_def = (() => {
+        let html = '';
+        // 5. All-time Defender stats
+        const allDefStats = getAllTimeDefenderStats();
+        if (allDefStats.length > 0) {
+            const finishedForDef = getFinishedHistory();
+            const defBestTournament = {};
+            finishedForDef.forEach(t => {
+                const finishedMatches = (t.matches || []).filter(m => m.status === 'finished');
+                const teamGoalsAgainst = {};
+                finishedMatches.forEach(match => {
+                    [{ teamId: match.homeTeamId, ga: match.awayScore },
+                     { teamId: match.awayTeamId, ga: match.homeScore }].forEach(({ teamId, ga }) => {
+                        if (!teamGoalsAgainst[teamId]) teamGoalsAgainst[teamId] = 0;
+                        teamGoalsAgainst[teamId] += ga;
+                    });
+                });
+                const gkIdsInT = new Set();
+                finishedMatches.forEach(match => {
+                    if (match.homeGoalkeeper) gkIdsInT.add(match.homeGoalkeeper);
+                    if (match.awayGoalkeeper) gkIdsInT.add(match.awayGoalkeeper);
+                });
+                const tIndex = state.history.indexOf(t);
+                const tDate = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
+                (t.teams || []).forEach(team => {
+                    const ga = teamGoalsAgainst[team.id];
+                    if (ga === undefined) return;
+                    (team.players || []).forEach(playerId => {
+                        if (gkIdsInT.has(playerId)) return;
+                        const prev = defBestTournament[playerId];
+                        if (!prev || ga < prev.goalsAgainst) {
+                            defBestTournament[playerId] = { goalsAgainst: ga, historyIndex: tIndex, teamName: team.name, date: tDate };
+                        }
+                    });
+                });
+            });
+
+            html += `
+                <div class="stats-section">
+                    <h3>🛡️ Melhores Defensores — Geral</h3>
+                    <div style="max-height:320px;overflow-y:auto;overflow-x:auto;">
+                    <table class="stats-table">
+                        <thead>
+                            <tr><th>#</th><th>Jogador</th><th>J</th><th>GS</th><th>Média</th><th>-GS T</th></tr>
+                        </thead>
+                        <tbody>
+                            ${allDefStats.map((d, i) => {
+                                const avg = d.matches ? d.goalsAgainst / d.matches : 0;
+                                const avgColor = avg <= 1 ? 'var(--accent)' : avg <= 2 ? 'var(--warning)' : 'var(--danger)';
+                                const best = defBestTournament[d.playerId];
+                                const bestCell = best
+                                    ? `<td style="cursor:pointer;color:var(--accent);font-weight:700;" title="${esc(best.teamName)} • ${best.date}" onclick="showTournamentDetails(${best.historyIndex})">${best.goalsAgainst}</td>`
+                                    : `<td>-</td>`;
+                                return `
+                                <tr>
+                                    <td>${i + 1}</td>
+                                    <td>${esc(d.name)}</td>
+                                    <td>${d.matches}</td>
+                                    <td>${d.goalsAgainst}</td>
+                                    <td style="font-weight:700;color:${avgColor}">${avg.toFixed(2)}</td>
+                                    ${bestCell}
+                                </tr>`;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                    </div>
+                    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:6px;">
+                        J=Jogos | GS=Gols Sofridos pelo time | Média=GS/J | -GS T=Melhor torneio (gols sofridos)
+                    </p>
+                </div>
+            `;
+        }
+
+
+        return html;
+    })();
+
+    const sec_records = (() => {
+        let html = '';
+        // 5b. Tournament records (most goals scored, least goals conceded, most points in a single tournament)
+        if (finished.length > 0) {
+            // Card 1: team with most goals scored in a single tournament
+            let bestScorer = null;
+            // Card 2: team with least goals conceded in a single tournament (min 9 matches played)
+            let bestDefender = null;
+            // Card 3: team with most points in a single tournament
+            let bestPoints = null;
+
+            finished.forEach(t => {
+                const date = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
+                const matches = t.matches || [];
+                const teams = t.teams || [];
+                const snapshot = t.playerSnapshot || {};
+
+                // accumulate per-team stats for this tournament
+                const teamStats = {};
+                teams.forEach(tm => {
+                    teamStats[tm.id] = { id: tm.id, name: tm.name, color: tm.color || '#888', gf: 0, ga: 0, pts: 0, played: 0, players: tm.players || [] };
+                });
+
+                matches.forEach(m => {
+                    if (m.status !== 'finished') return;
+                    const home = teamStats[m.homeTeamId];
+                    const away = teamStats[m.awayTeamId];
+                    if (!home || !away) return;
+                    home.gf += m.homeScore || 0;
+                    home.ga += m.awayScore || 0;
+                    away.gf += m.awayScore || 0;
+                    away.ga += m.homeScore || 0;
+                    home.played++;
+                    away.played++;
+                    if (m.homeScore > m.awayScore) { home.pts += WIN_PTS; away.pts += LOSS_PTS; }
+                    else if (m.homeScore < m.awayScore) { home.pts += LOSS_PTS; away.pts += WIN_PTS; }
+                    else { home.pts += DRAW_PTS; away.pts += DRAW_PTS; }
+                });
+
+                Object.values(teamStats).forEach(tm => {
+                    const playerNames = (tm.players || []).map(pid => snapshot[pid] || pid).filter(Boolean);
+
+                    if (!bestScorer || tm.gf > bestScorer.gf) {
+                        bestScorer = { ...tm, date, playerNames };
+                    }
+                    if (tm.played >= 9 && (!bestDefender || tm.ga < bestDefender.ga)) {
+                        bestDefender = { ...tm, date, playerNames };
+                    }
+                    if (!bestPoints || tm.pts > bestPoints.pts) {
+                        bestPoints = { ...tm, date, playerNames };
+                    }
+                });
+            });
+
+            if (bestScorer || bestDefender || bestPoints) {
+                html += `
+                    <div class="stats-section">
+                        <h3>🏅 Records de Torneio</h3>
+                        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                            ${bestScorer ? `
+                            <div class="card" style="flex:1;min-width:200px;padding:12px 14px;">
+                                <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">⚽ Mais gols marcados</div>
+                                <div style="font-weight:700;font-size:1rem;color:${bestScorer.color}">${esc(bestScorer.name)}</div>
+                                <div style="font-size:1.4rem;font-weight:800;color:var(--text)">${bestScorer.gf} <span style="font-size:0.75rem;font-weight:400;color:var(--text-muted)">gols</span></div>
+                                <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">${bestScorer.date}</div>
+                                <div style="font-size:0.72rem;color:var(--text-muted)">${bestScorer.playerNames.map(n => esc(n)).join(', ')}</div>
+                            </div>
+                            ` : ''}
+                            ${bestDefender ? `
+                            <div class="card" style="flex:1;min-width:200px;padding:12px 14px;">
+                                <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">🛡️ Menos gols sofridos</div>
+                                <div style="font-weight:700;font-size:1rem;color:${bestDefender.color}">${esc(bestDefender.name)}</div>
+                                <div style="font-size:1.4rem;font-weight:800;color:var(--text)">${bestDefender.ga} <span style="font-size:0.75rem;font-weight:400;color:var(--text-muted)">gols sofridos</span></div>
+                                <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">${bestDefender.date}</div>
+                                <div style="font-size:0.72rem;color:var(--text-muted)">${bestDefender.playerNames.map(n => esc(n)).join(', ')}</div>
+                            </div>
+                            ` : ''}
+                            ${bestPoints ? `
+                            <div class="card" style="flex:1;min-width:200px;padding:12px 14px;">
+                                <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">📈 Mais pontos</div>
+                                <div style="font-weight:700;font-size:1rem;color:${bestPoints.color}">${esc(bestPoints.name)}</div>
+                                <div style="font-size:1.4rem;font-weight:800;color:var(--text)">${bestPoints.pts} <span style="font-size:0.75rem;font-weight:400;color:var(--text-muted)">pts</span></div>
+                                <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">${bestPoints.date}</div>
+                                <div style="font-size:0.72rem;color:var(--text-muted)">${bestPoints.playerNames.map(n => esc(n)).join(', ')}</div>
+                            </div>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }
+        }
+
+
+        return html;
+    })();
+
+    const sec_history = (() => {
+        let html = '';
+        // 6. Tournament history list
+        if (finished.length > 0) {
+            html += `
+                <div class="stats-section">
+                    <h3>📜 Histórico de Torneios</h3>
+                    ${finishedEntries.map(({ entry: t, index }) => {
+                        const date = t.finishedAt ? new Date(t.finishedAt).toLocaleDateString('pt-BR') : new Date(t.createdAt).toLocaleDateString('pt-BR');
+                        return `
+                            <div class="card" style="padding:10px 14px;margin-bottom:6px;cursor:pointer;" onclick="showTournamentDetails(${index})">
+                                <div style="display:flex;justify-content:space-between;align-items:center;">
+                                    <div>
+                                        <small style="color:var(--text-muted)">${date}</small>
+                                        <div style="font-weight:600;font-size:0.85rem;">
+                                            ${t.teams.map(tm => esc(tm.name)).join(' × ')}
+                                        </div>
+                                    </div>
+                                    <div style="text-align:right;display:flex;align-items:center;gap:8px;">
+                                        <div>
+                                            ${t.champion ? `
+                                                <div style="font-size:0.75rem;color:var(--gold);font-weight:700;">🏆 ${esc(t.champion.teamName)}</div>
+                                                <div style="font-size:0.7rem;color:var(--text-muted);">${t.champion.pts}pts | ${t.champion.gf}gols</div>
+                                            ` : ''}
+                                        </div>
+                                        <span style="font-size:1.2rem;color:var(--text-muted);">›</span>
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        }
+
+
+        return html;
+    })();
+
+    const sec_teamwins = (() => {
+        let html = '';
+        // 7. Team wins
+        if (finished.length > 0) {
+            const teamWins = {};
+            finished.forEach(t => {
+                // count participations for every team in the tournament
+                (t.teams || []).forEach(tm => {
+                    const key = tm.name.trim().toLowerCase();
+                    if (!teamWins[key]) teamWins[key] = { name: tm.name, color: tm.color || '#888', wins: 0, played: 0 };
+                    teamWins[key].played++;
+                    teamWins[key].color = tm.color || teamWins[key].color;
+                });
+                // count win for champion team
+                if (t.champion) {
+                    const key = t.champion.teamName.trim().toLowerCase();
+                    if (teamWins[key]) teamWins[key].wins++;
+                }
+            });
+
+            const sorted = Object.values(teamWins)
+                .filter(t => t.played > 0)
+                .sort((a, b) => b.wins - a.wins || b.played - a.played);
+            const maxWins = sorted[0]?.wins || 1;
+
+            html += `
+                <div class="stats-section">
+                    <h3>🥇 Vitórias por Time</h3>
+                    <div class="team-wins-card">
+                        ${sorted.map(t => {
+                            const pct = Math.round((t.wins / maxWins) * 100);
+                            const rate = t.played > 0 ? ((t.wins / t.played) * 100).toFixed(0) : 0;
+                            return `
+                            <div class="team-wins-row">
+                                <div class="team-wins-info">
+                                    <span class="team-wins-dot" style="background:${t.color}"></span>
+                                    <span class="team-wins-name">${esc(t.name)}</span>
+                                </div>
+                                <div class="team-wins-bar-wrap">
+                                    <div class="team-wins-bar" style="--bar-pct:${pct}%;background:${t.color};"></div>
+                                </div>
+                                <div class="team-wins-stats">
+                                    <span class="team-wins-count" style="color:${t.color}">${t.wins}</span>
+                                    <span class="team-wins-rate">${rate}%</span>
+                                </div>
+                            </div>`;
+                        }).join('')}
+                        <p style="font-size:0.7rem;color:var(--text-muted);margin-top:8px;">
+                            Vitórias | % aproveitamento (vitórias ÷ participações)
+                        </p>
+                    </div>
+                </div>
+            `;
+        }
+
+
+        return html;
+    })();
+
+    html += sec_titles + sec_scorers + sec_games + sec_gk + sec_def + sec_streak + sec_records + sec_history + sec_teamwins;
 
     return html;
 }
@@ -3655,7 +4002,8 @@ function showTournamentDetails(historyIndex) {
 
     html += `
         </div>
-        <div class="modal-actions" style="margin-top:16px;">
+        <div class="modal-actions" style="margin-top:16px;flex-direction:column;">
+            ${renderTournamentSeasonToggle(t)}
             <button class="btn btn-secondary btn-block" onclick="hideModal()">Fechar</button>
         </div>
     `;
@@ -3801,6 +4149,8 @@ async function renderAdmin() {
             </div>
             <button class="btn btn-primary btn-block" onclick="adminAddUser()">Criar Usuário</button>
         </div>
+
+        ${renderSeasonAdminSection()}
 
         <div class="admin-form" style="margin-top:12px;">
             <h3 style="margin-bottom:12px;font-size:0.95rem;">🧹 Manutenção do Histórico</h3>

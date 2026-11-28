@@ -112,3 +112,22 @@
   - Cada card exibe nome e cor do time, valor do record, data e lista de jogadores
 - **Artilharia Geral**: nova coluna `+GF T` — melhor torneio do jogador em gols marcados; clicável, abre detalhes do torneio
 - **Melhores Defensores — Geral**: nova coluna `-GS T` — melhor torneio do jogador em gols sofridos pelo time; clicável, abre detalhes do torneio
+
+---
+
+## v0.9.0 — Temporadas, amistosos e torneio de 2 times (27 nov 2026)
+
+### Temporadas
+- Aba Admin: botões **Iniciar nova temporada** e **Encerrar temporada**
+- Sequência: Temporada 2026 → Pré Temporada - 2027 → Temporada 2027 → ...
+- Torneios criados recebem o `seasonId` da temporada ativa; nenhum torneio anterior é alterado (torneios antigos contam como Temporada 2026)
+- Aba Torneio exibe a temporada atual; sem temporada ativa, não é possível criar torneios
+- **Torneio Amistoso**: botão na aba Torneio; agrupado na temporada avulsa "Amistosos" (`seasonId = friendly`), não exige temporada ativa
+
+### Amistosos, 2 times e ajustes
+- Estatísticas (Geral e Times): filtro por temporada (padrão: temporada atual; opções: cada temporada, Amistosos, Todas)
+- Histórico da aba Torneio mostra apenas a temporada atual
+- **Torneio de 2 Times**: jogo único, máx. 7 jogadores por time (`twoTeams: true`); a temporada (atual ou Amistosos) é escolhida ao criar
+- Admin pode deixar um torneio fora da temporada (move para Amistosos, guarda `originalSeasonId`) e devolvê-lo depois — no card do torneio em andamento/configuração e nos detalhes de torneios encerrados
+- Estatísticas › Geral reorganizada: Títulos → Artilharia → Mais Jogos → Goleiros → Defensores → Sequências de Vitórias (depois: Records, Histórico, Vitórias por Time)
+- Mais Jogos passa a contar também quem atuou como goleiro na partida
